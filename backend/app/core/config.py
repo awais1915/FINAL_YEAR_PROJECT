@@ -1,0 +1,87 @@
+from pathlib import Path
+from urllib.parse import quote_plus
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+_ENV_FILE = _BACKEND_DIR / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(_ENV_FILE) if _ENV_FILE.exists() else ".env",
+        extra="ignore",
+    )
+
+    # Database: either a full DATABASE_URL (hosted Postgres) or the discrete parts (local).
+    database_url_override: str = ""  # env: DATABASE_URL_OVERRIDE
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_user: str = "postgres"
+    postgres_password: str = ""
+    postgres_db: str = "internship_placement"
+
+    jwt_secret: str = "dev-only-secret-change-in-production-min-32-chars"
+    jwt_expire_minutes: int = 480
+    cors_origins: str = "http://localhost:5173"
+
+    env: str = "development"  # development | staging | production
+    auth_mode: str = "demo"  # demo | microsoft
+    # Demo auth is allowed in "development"; in "staging" only with this explicit flag; never in "production".
+    demo_auth_staging_enabled: bool = False
+
+    # Development seed passwords (read only by the seed script; never used by request handling)
+    demo_student_password: str = ""
+    demo_supervisor_password: str = ""
+    demo_coordinator_password: str = ""
+
+    # Microsoft Entra ID (not configured; requires CUST IT)
+    ms_tenant_id: str = ""
+    ms_client_id: str = ""
+    ms_client_secret: str = ""
+    ms_redirect_uri: str = ""
+
+    @property
+    def database_url(self) -> str:
+        if self.database_url_override:
+            url = self.database_url_override
+            if url.startswith("postgres://"):
+                url = "postgresql://" + url[len("postgres://"):]
+            if url.startswith("postgresql://"):
+                url = "postgresql+psycopg://" + url[len("postgresql://"):]
+            return url
+        pw = quote_plus(self.postgres_password)
+        return (
+            f"postgresql+psycopg://{self.postgres_user}:{pw}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def demo_auth_active(self) -> bool:
+        return self.auth_mode == "demo"
+
+    @property
+    def microsoft_configured(self) -> bool:
+        return all([self.ms_tenant_id, self.ms_client_id, self.ms_client_secret, self.ms_redirect_uri])
+
+    def validate_runtime(self) -> None:
+        """Refuse insecure combinations instead of silently falling back."""
+        if self.env not in {"development", "staging", "production"}:
+            raise RuntimeError("ENV must be development, staging or production")
+        if self.auth_mode not in {"demo", "microsoft"}:
+            raise RuntimeError("AUTH_MODE must be demo or microsoft")
+        if self.auth_mode == "demo":
+            if self.env == "production":
+                raise RuntimeError("AUTH_MODE=demo is not allowed when ENV=production")
+            if self.env == "staging" and not self.demo_auth_staging_enabled:
+                raise RuntimeError("AUTH_MODE=demo in staging requires DEMO_AUTH_STAGING_ENABLED=true")
+        if self.auth_mode == "microsoft" and not self.microsoft_configured:
+            raise RuntimeError("AUTH_MODE=microsoft requires MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET, MS_REDIRECT_URI")
+        if self.env != "development":
+            if len(self.jwt_secret) < 32:
+                raise RuntimeError("JWT_SECRET must be at least 32 characters outside development")
+            if "*" in self.cors_origins:
+                raise RuntimeError("CORS_ORIGINS must not contain * outside development")
+
+
+settings = Settings()

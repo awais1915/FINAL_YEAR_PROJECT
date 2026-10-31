@@ -1,0 +1,51 @@
+import { BarChart3, BookOpen, Briefcase, CalendarDays, ClipboardList, FileText, GraduationCap, LayoutDashboard, Megaphone, Sparkles, Upload, UserCircle, Users, type LucideIcon } from 'lucide-react'
+import type { Role } from '@/lib/api'
+
+export interface NavItem {
+  to: string
+  label: string
+  icon: LucideIcon
+}
+
+export const ROLE_LABEL: Record<Role, string> = {
+  student: 'Student',
+  coordinator: 'Internship Coordinator',
+  supervisor: 'Faculty Supervisor',
+}
+
+export const ROLE_DESC: Record<Role, string> = {
+  student: 'Explore internships, track applications, manage your profile',
+  coordinator: 'Manage placements, verify applications, track progress',
+  supervisor: 'Monitor assigned students, review progress, provide feedback',
+}
+
+// Routes mirror the screens on the UI board; pages are filled in during later milestones.
+export const NAV: Record<Role, NavItem[]> = {
+  student: [
+    { to: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { to: 'internships', label: 'Discover Internships', icon: Briefcase },
+    { to: 'recommendations', label: 'AI Matching', icon: Sparkles },
+    { to: 'applications', label: 'My Applications', icon: ClipboardList },
+    { to: 'profile', label: 'Profile & CV', icon: UserCircle },
+    { to: 'self-found', label: 'Self-Found Internship', icon: Upload },
+    { to: 'resources', label: 'Learning Resources', icon: BookOpen },
+    { to: 'meetings', label: 'Meetings & Announcements', icon: CalendarDays },
+  ],
+  coordinator: [
+    { to: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { to: 'students', label: 'Students', icon: GraduationCap },
+    { to: 'placement', label: 'AI Placement Workspace', icon: Sparkles },
+    { to: 'opportunities', label: 'Internship Opportunities', icon: Briefcase },
+    { to: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
+    { to: 'meetings', label: 'Meetings & Announcements', icon: Megaphone },
+    { to: 'documents', label: 'Documents & Resources', icon: FileText },
+  ],
+  supervisor: [
+    { to: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { to: 'students', label: 'Assigned Students', icon: Users },
+    { to: 'progress', label: 'Student Progress', icon: ClipboardList },
+    { to: 'evaluation', label: 'Feedback & Evaluation', icon: FileText },
+    { to: 'meetings', label: 'Meetings', icon: CalendarDays },
+  ],
+}
+

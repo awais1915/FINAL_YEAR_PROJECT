@@ -136,3 +136,4 @@ Final Year project/
 ## 🛡️ Future University SSO Activation
 
 Microsoft Entra ID (Azure AD) SSO is designed into `app/auth_microsoft.py`. Once CUST IT services provide institutional tenant and client credentials, set `AUTH_MODE=microsoft` in `.env` to enable official campus single sign-on without touching business logic.
+

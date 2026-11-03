@@ -76,7 +76,7 @@ The frontend portal will launch at:
 
 ## 🔑 Demo Login Accounts
 
-Development mode includes 3 pre-seeded demo accounts with 1-click login buttons on the login screen:
+Development mode includes 3 pre-seeded accounts accessible by selecting the role and entering credentials (or via the "Trouble signing in?" helper):
 
 | Role | Email | Password | Scoped Access |
 |---|---|---|---|

@@ -16,7 +16,15 @@ export interface Opportunity {
   application_url: string | null
   status: string
   source_name: string
-  organisation: { id: number; name: string; city: string | null; industry: string | null; website_url: string | null; verified: boolean }
+  organisation: {
+    id: number
+    name: string
+    city: string | null
+    industry: string | null
+    website_url: string | null
+    logo_url?: string | null
+    verified: boolean
+  }
 }
 
 export interface Page<T> {

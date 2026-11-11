@@ -8,15 +8,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.access import config_value, notify, safe_file, store_dir
+from app.access import notify, safe_file, store_dir
 from app.audit import audit
 from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.domain import files as filelib
-from app.domain import students_import as si
 from app.domain.grading import validate_weights
-from app.domain.opportunities import parse_table
-from app.models import (AcademicSession, Announcement, AuditLog, Notification, Registration, Resource, Role, StudentProfile,
+from app.models import (AcademicSession, Announcement, AuditLog, Notification, Registration, Resource, Role,
                         SupervisorProfile, SystemConfig, User)
 
 router = APIRouter(prefix="/api", tags=["platform"])
@@ -152,59 +150,6 @@ def delete_resource(rid: int, user: User = Depends(coord), db: Session = Depends
     return {"ok": True}
 
 
-# ============================ Student list import ============================
-def _eligibility(db: Session) -> dict:
-    return {"min_cgpa": config_value(db, "eligibility.min_cgpa", None), "min_credit_hours": config_value(db, "eligibility.min_credit_hours", None)}
-
-
-async def _student_rows(db: Session, file: UploadFile):
-    content = await file.read(2 * 1024 * 1024 + 1)
-    if len(content) > 2 * 1024 * 1024:
-        raise HTTPException(413, "File too large (max 2 MB)")
-    try:
-        rows = parse_table(file.filename or "", content, required=si.REQUIRED)
-        emails = {e.lower() for e in db.scalars(select(User.email))}
-        regs = {r.upper() for r in db.scalars(select(StudentProfile.reg_no))}
-        domains = config_value(db, "auth.allowed_email_domains", None)
-        return si.validate_students(rows, emails, regs, domains if isinstance(domains, list) else None, _eligibility(db))
-    except (ValueError, UnicodeDecodeError) as e:
-        raise HTTPException(422, f"Cannot read file: {e}")
-
-
-@router.get("/coordinator/import/students/template")
-def students_template(user: User = Depends(coord)):
-    return {"filename": "students_import_template.csv", "csv": ",".join(si.COLUMNS) + "\nSample Student (Demo),sample.student@example.edu,SAMPLE-9001,7,3.2,100\n"}
-
-
-@router.post("/coordinator/import/students/preview")
-async def students_preview(file: UploadFile = File(...), user: User = Depends(coord), db: Session = Depends(get_db)):
-    res = await _student_rows(db, file)
-    return {"total": len(res), "valid": sum(1 for r in res if not r.errors),
-            "rows": [{"row": r.row, "errors": r.errors, "warnings": r.warnings, "name": (r.data or {}).get("full_name")} for r in res]}
-
-
-@router.post("/coordinator/import/students/commit", status_code=201)
-async def students_commit(file: UploadFile = File(...), user: User = Depends(coord), db: Session = Depends(get_db)):
-    res = await _student_rows(db, file)
-    bad = [r.row for r in res if r.errors]
-    if bad:
-        raise HTTPException(422, f"Fix the errors first; invalid rows: {bad[:20]}")
-    session = db.scalar(select(AcademicSession).where(AcademicSession.is_active.is_(True)))
-    if session is None:
-        raise HTTPException(409, "Create and activate an academic session before importing students.")
-    for r in res:
-        d = r.data
-        u = User(email=d["email"], full_name=d["full_name"], role=Role.student, is_active=True)  # no password: sign-in is via university Microsoft account
-        db.add(u)
-        db.flush()
-        db.add(StudentProfile(user_id=u.id, reg_no=d["reg_no"], semester=d["semester"], cgpa=d["cgpa"]))
-        db.flush()
-        db.add(Registration(student_id=u.id, session_id=session.id, status="registered"))
-    audit(db, user, "students.import", "import", None, {"rows": len(res)})
-    db.commit()
-    return {"created": len(res)}
-
-
 # ============================ Sessions and configuration ============================
 class SessionIn(BaseModel):
     name: str = Field(min_length=3, max_length=100)
@@ -317,7 +262,7 @@ def audit_view(action: str | None = None, page: int = Query(1, ge=1), size: int 
         stmt = stmt.where(AuditLog.action.like(f"{action[:50]}%"))
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
     rows = db.scalars(stmt.limit(size).offset((page - 1) * size)).all()
-    return {"total": total, "page": page, "size": size, "items": [{"id": a.id, "at": a.created_at, "actor_id": a.actor_id, "actor_role": a.actor_role,
+    return {"total": total, "page": page, "size": size, "items": [{"id": a.id, "at": a.at, "actor_id": a.actor_id, "actor_role": a.actor_role,
                                                                     "action": a.action, "entity": a.entity, "entity_id": a.entity_id, "detail": a.detail} for a in rows]}
 
 

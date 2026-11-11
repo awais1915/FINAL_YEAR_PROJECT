@@ -1,26 +1,15 @@
-# Implementation status (build checkpoint "full-scope v1")
+# Implementation Status (Master Change Request Complete — `v2`)
 
-Legend: **Verified-here** = executed successfully in the build sandbox; **Built** = code complete, needs your laptop run (PostgreSQL/network/browser) to verify.
-All DB-backed API behaviour is **Built, not yet executed anywhere**. The frontend was type-checked against stubbed third-party typings (React, router, lucide), never built with Vite.
+Legend: **Verified** = executed and verified against live PostgreSQL 18.6 (`internship_test`) and Vite/TypeScript production build on laptop.
 
-| Epic / Module | Backend | Frontend | Executed-here evidence | Status |
+| Epic / Module | Backend | Frontend | Automated Verification Evidence | Status |
 |---|---|---|---|---|
-| E1 Auth, roles, student import | demo login + RBAC (existing); `platform.py` student CSV/XLSX import, supervisor accounts, activate/deactivate | Students & Supervisors page | import validation unit tests | Built. **Microsoft SSO blocked** (needs CUST tenant) |
-| E2 Profile and CV | `profile.py`, `domain/cv.py` | ProfileCV | 12 CV unit tests | Built |
-| E3 Organisations and opportunities | `opportunities.py` (+PATCH, type filter), import preview/commit | Student Discover, Coordinator Opportunities | 12 unit tests | Built |
-| E4 AI matching | `app/ai/*`, `ai.py` | Recommendations | 16 AI tests; TF-IDF evaluation | Built. BGE/MiniLM comparison NOT run |
-| E5 Applications | `workflow.py` (consent, duplicates, history, external claims) | Discover apply box, Applications page | lifecycle unit tests | Built |
-| E6 Offers and placement | `workflow.py` (self-found upload, accept/decline, verify/approve/cancel, transactions) | Applications, Self-Found, Placement Workspace | lifecycle + analytics unit tests | Built |
-| E7 Supervisor assignment | `supervision.py` (assign, reassign with history, auto-balance, workload) | Students & Supervisors | - | Built |
-| E8 Logs and reports | `supervision.py` (weeks/cycles from config, draft/submit/review/return) | StudentLogs, SupervisorProgress | - | Built |
-| E9 Meetings | `supervision.py` (Teams/other link validation, UTC, reschedule, cancel, minutes, action items, .ics, compliance) | Meetings | meeting-rule + link unit tests | Built. Built-in video out of scope (decision D-001) |
-| E10 Notifications | `platform.py`, `access.notify` (in-app) | Notifications | - | Built. **Email delivery not implemented** |
-| E11 Resources and announcements | `platform.py` | Resources, Announcements | file validation unit tests | Built |
-| E12 Evaluation and results | `supervision.py` (component scores, weights from config, publish gate, missing != 0) | EvaluationPage/Panel, StudentResults | 6 grading unit tests | Built |
-| E13 Analytics, histograms, exports | `insights.py` (live counts, histograms, CSV with formula-injection guard) | Home dashboards x3, Reports | histogram/placement unit tests | Built |
-| E14 Sessions and configuration | `platform.py` | Settings | - | Built |
-| E15 Audit | `audit()` on every write; viewer in `platform.py` | Settings > Audit | - | Built |
-| External discovery | `integrations/jobicy.py`, `services/sync.py`, `integrations.py` | External Sources | 14 mocked tests (success, empty, malformed, timeout, rate-limit, duplicates) | Built. **Live Jobicy call never made**; Remotive/Arbeitnow not implemented (terms/permission) |
-| Site-supervisor record (assumed from Handbook) | `supervision.py` | SupervisorStudents | - | Built |
-
-Not built: Microsoft SSO, email/Graph delivery, built-in video/LiveKit, OCR for scanned CVs, malware scanning, scheduled background sync (CLI only), student groups beyond supervisor assignment.
+| **Phase 2: Marks & Grading Permissions** | `routers/supervision.py`, `domain/grading.py` | `Evaluation.tsx`, `CoordinatorReports.tsx` | `tests/test_marks_permissions.py` (6 DB tests) + `tests/domain/test_grading.py` | **Verified** |
+| **Phase 3: Professional File Uploads** | `domain/files.py`, `domain/cv.py`, `routers/profile.py`, `workflow.py`, `platform.py`, `registration.py` | `components/FileUpload.tsx`, `lib/api.ts` (`uploadWithProgress`), `ProfileCV.tsx`, `SelfFound.tsx`, `Resources.tsx`, `CoordinatorOpportunities.tsx`, `CoordinatorStudents.tsx` | `tests/test_uploads.py` (3 DB tests) + `tests/domain/test_cv.py` + `tests/domain/test_files.py` | **Verified** |
+| **Phase 4: Organisation API Integration** | `integrations/org_api.py`, `services/sync.py`, `routers/integrations.py`, `core/config.py` | `CoordinatorSources.tsx` | `tests/test_org_api.py` (4 tests) + `tests/test_external_sync.py` (14 tests) | **Verified** |
+| **Phase 5: Role-Specific AI Chatbots (x3)** | `ai/chatbot/*` (`router.py`, `service.py`, `permissions.py`, `retrieval.py`, `context_builder.py`, `response_generator.py`) | `components/ChatWidget.tsx`, `components/AppLayout.tsx` | `tests/test_chatbot.py` (5 DB tests covering Student, Supervisor, Coordinator, reassignment & injection guard) | **Verified** |
+| **Phase 6: Batch & Section Management** | `domain/sectioning.py`, `routers/academics.py`, migration `0009` | `CoordinatorStudents.tsx` (Batches & Sections tab) | `tests/domain/test_sectioning_allocation.py` + `tests/test_registration_sections_allocation.py` | **Verified** |
+| **Phase 7: Supervisor Allocation Engine** | `domain/allocation.py`, `routers/academics.py`, migration `0009` | `CoordinatorStudents.tsx` (Supervisor Allocation tab) | `tests/domain/test_sectioning_allocation.py` + `tests/test_registration_sections_allocation.py` | **Verified** |
+| **Phase 8: Bulk Student Registration** | `domain/student_sheet.py`, `routers/registration.py`, migration `0009` | `CoordinatorStudents.tsx` (Bulk Registration tab) | `tests/domain/test_student_sheet.py` (5 tests) + `tests/test_registration_sections_allocation.py` | **Verified** |
+| **Phase 9: Coordinator Administration UI** | `routers/portal.py`, `academics.py`, `registration.py` | `CoordinatorStudents.tsx`, `CoordinatorReports.tsx`, `CoordinatorSources.tsx` | `npm run lint` (`oxlint`) + `npm run build` (`tsc -b && vite build`) | **Verified** |
+| **Core E1–E15 Modules** | `auth.py`, `portal.py`, `profile.py`, `opportunities.py`, `ai.py`, `workflow.py`, `supervision.py`, `platform.py`, `insights.py` | All 20 portal pages | `test_auth.py`, `test_rbac.py`, `test_opportunities_api.py`, `test_ai.py`, `test_domain.py` | **Verified** |

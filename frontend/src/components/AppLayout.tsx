@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth'
 import { NAV, ROLE_LABEL } from '@/lib/nav'
 import type { Role } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { ChatWidget } from '@/components/ChatWidget'
 import { ThemeToggle } from '@/components/ThemeToggle'
 
 function SidebarContent({ role, onNavigate }: { role: Role; onNavigate?: () => void }) {
@@ -102,6 +103,7 @@ export function AppLayout({ role }: { role: Role }) {
           <Outlet />
         </main>
       </div>
+      <ChatWidget />
     </div>
   )
 }

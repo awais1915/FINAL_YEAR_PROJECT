@@ -4,7 +4,9 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.db import engine
+from app.ai.chatbot import router as chatbot_router
 from app.routers import ai, auth, insights, integrations, opportunities, platform, portal, profile, supervision, workflow
+from app.routers import academics, registration
 
 settings.validate_runtime()
 
@@ -36,7 +38,7 @@ app.include_router(portal.router)
 app.include_router(opportunities.router)
 app.include_router(profile.router)
 app.include_router(ai.router)
-for _r in (workflow.router, supervision.router, platform.router, insights.router, integrations.router):
+for _r in (workflow.router, supervision.router, platform.router, insights.router, integrations.router, registration.router, academics.router, chatbot_router.router):
     app.include_router(_r)
 
 

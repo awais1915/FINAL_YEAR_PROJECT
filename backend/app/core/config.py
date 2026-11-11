@@ -45,6 +45,23 @@ class Settings(BaseSettings):
     ms_client_secret: str = ""
     ms_redirect_uri: str = ""
 
+    # Configurable external organisation / opportunity API integration (Phase 4)
+    org_api_base_url: str = ""
+    org_api_key: str = ""
+    org_api_auth_header: str = "Authorization"
+    org_api_auth_scheme: str = "Bearer"
+    org_api_timeout_seconds: float = 10.0
+    org_api_max_retries: int = 3
+    org_api_max_pages: int = 5
+    org_api_allowed_hosts: str = ""  # comma-separated hostnames; if blank, derived from org_api_base_url
+
+    # Optional external LLM for role-specific chatbot synthesis (Phase 5); falls back to grounded deterministic synthesis
+    chatbot_llm_provider: str = ""  # "" | "openai_compatible"
+    chatbot_llm_base_url: str = ""
+    chatbot_llm_api_key: str = ""
+    chatbot_llm_model: str = "gpt-4o-mini"
+    chatbot_llm_timeout_seconds: float = 12.0
+
     @property
     def database_url(self) -> str:
         if self.database_url_override:
@@ -67,6 +84,14 @@ class Settings(BaseSettings):
     @property
     def microsoft_configured(self) -> bool:
         return all([self.ms_tenant_id, self.ms_client_id, self.ms_client_secret, self.ms_redirect_uri])
+
+    @property
+    def org_api_configured(self) -> bool:
+        return bool(self.org_api_base_url.strip())
+
+    @property
+    def chatbot_llm_configured(self) -> bool:
+        return bool(self.chatbot_llm_provider.strip() and self.chatbot_llm_base_url.strip())
 
     def validate_runtime(self) -> None:
         """Refuse insecure combinations instead of silently falling back."""

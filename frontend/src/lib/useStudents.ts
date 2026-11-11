@@ -10,6 +10,8 @@ export interface StudentRow {
   cgpa: number | null
   stage: string
   supervisor: string | null
+  batch_id?: number | null
+  section_id?: number | null
 }
 
 /** Students the current staff user may see: assigned students for a supervisor, everyone for the Coordinator. */

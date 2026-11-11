@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.audit import audit
 from app.db import get_db
 from app.deps import require_roles
+from app.integrations import org_api
 from app.models import ExternalSource, Role, SyncRun, User
 from app.services import sync
 
@@ -22,10 +23,11 @@ def sources(user: User = Depends(coord), db: Session = Depends(get_db)):
     for s in items:
         last = db.scalar(select(SyncRun).where(SyncRun.source_key == s.key).order_by(SyncRun.id.desc()).limit(1))
         out.append({"key": s.key, "name": s.name, "enabled": s.enabled, "permitted": s.permitted, "note": s.note, "interval_hours": s.interval_hours,
-                    "implemented": s.key == "jobicy", "last_run_at": s.last_run_at,
+                    "implemented": s.key in sync.IMPLEMENTED_SOURCES, "last_run_at": s.last_run_at,
+                    "config_status": org_api.status_summary() if s.key == "org_api" else None,
                     "last_run": None if last is None else {"ok": last.ok, "fetched": last.fetched, "created": last.created, "updated": last.updated,
                                                            "duplicates": last.duplicates, "invalid": last.invalid, "error": last.error, "at": last.started_at}})
-    return {"items": out}
+    return {"items": out, "org_api": org_api.status_summary()}
 
 
 class SourcePatch(BaseModel):
@@ -40,7 +42,7 @@ def patch_source(key: str, data: SourcePatch, user: User = Depends(coord), db: S
     s = db.get(ExternalSource, key)
     if s is None:
         raise HTTPException(404, "Unknown source")
-    if data.enabled and key != "jobicy":
+    if data.enabled and key not in sync.IMPLEMENTED_SOURCES:
         raise HTTPException(409, "No connector is implemented for this source.")
     if data.enabled and not (data.permitted if data.permitted is not None else s.permitted):
         raise HTTPException(409, "Confirm that you reviewed the provider's terms before enabling.")

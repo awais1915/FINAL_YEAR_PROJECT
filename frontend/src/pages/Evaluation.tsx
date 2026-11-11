@@ -16,8 +16,6 @@ interface Result {
   passed: boolean | null; missing: string[]; published: boolean
   components: Record<string, { obtained: number; maximum: number; comments: string | null } | null>
 }
-const SUPERVISOR_EDITABLE = ['faculty_evaluation', 'activity_log']
-
 function ScoreRow({ id, comp, weight, value, canEdit, flash, onSaved }: { id: number; comp: string; weight: number; value: Result['components'][string]; canEdit: boolean; flash: FlashState; onSaved: () => void }) {
   const [obtained, setObtained] = useState(String(value?.obtained ?? ''))
   const [maximum, setMaximum] = useState(String(value?.maximum ?? '100'))
@@ -31,7 +29,7 @@ function ScoreRow({ id, comp, weight, value, canEdit, flash, onSaved }: { id: nu
       <td className="pr-2"><Input aria-label={`${comp} obtained`} type="number" min={0} step="0.5" value={obtained} onChange={(e) => setObtained(e.target.value)} disabled={!canEdit} className="w-24" /></td>
       <td className="pr-2"><Input aria-label={`${comp} maximum`} type="number" min={1} value={maximum} onChange={(e) => setMaximum(e.target.value)} disabled={!canEdit} className="w-24" /></td>
       <td className="pr-2"><Input aria-label={`${comp} comments`} value={comments} onChange={(e) => setComments(e.target.value)} disabled={!canEdit} maxLength={2000} /></td>
-      <td>{canEdit ? <Button size="sm" disabled={obtained === '' || maximum === ''} onClick={save}>Save</Button> : <span className="text-xs text-slate-500">Coordinator only</span>}</td>
+      <td>{canEdit ? <Button size="sm" disabled={obtained === '' || maximum === ''} onClick={save}>Save</Button> : <span className="text-xs text-slate-500">Read-only</span>}</td>
     </tr>
   )
 }
@@ -41,10 +39,11 @@ export function EvaluationPanel({ id, flash }: { id: number; flash: FlashState }
   const { data, error, loading, reload } = useApi<Result>(`/api/students/${id}/evaluation`)
   if (loading && !data) return <LoadingRows rows={1} />
   if (error || !data) return <ErrorBox message={error ?? 'Unavailable'} onRetry={reload} />
-  const isCoord = user?.role === 'coordinator'
-  async function publish() {
-    if (!window.confirm('Publish this result to the student? Marks become visible to them.')) return
-    try { await api(`/api/coordinator/students/${id}/evaluation/publish`, { method: 'POST' }); flash.ok('Result published.'); reload() } catch (e) { flash.fail(e) }
+  // Only the assigned supervisor/examiner may enter or finalise marks; the Coordinator is read-only (enforced by the API too).
+  const isExaminer = user?.role === 'supervisor'
+  async function finalize() {
+    if (!window.confirm('Finalise this result? Marks become visible to the student and can no longer be edited.')) return
+    try { await api(`/api/students/${id}/evaluation/finalize`, { method: 'POST' }); flash.ok('Result finalised.'); reload() } catch (e) { flash.fail(e) }
   }
   return (
     <Card className="space-y-3 p-4 text-sm">
@@ -53,8 +52,9 @@ export function EvaluationPanel({ id, flash }: { id: number; flash: FlashState }
         {data.complete && <Pill value={data.passed ? 'completed' : 'rejected'} />}{data.published && <Pill value="reviewed" />}<span className="text-xs text-slate-500">pass mark {data.pass_percent}%</span>
       </div>
       <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="text-xs text-slate-500"><th>Component</th><th>Obtained</th><th>Maximum</th><th>Comments</th><th /></tr></thead>
-        <tbody>{Object.entries(data.weights).map(([k, w]) => <ScoreRow key={`${id}-${k}-${data.components[k]?.obtained ?? 'x'}`} id={id} comp={k} weight={w} value={data.components[k]} canEdit={isCoord || SUPERVISOR_EDITABLE.includes(k)} flash={flash} onSaved={reload} />)}</tbody></table></div>
-      {isCoord && <Button size="sm" disabled={!data.complete || data.published} onClick={publish}>{data.published ? 'Published' : 'Publish result'}</Button>}
+        <tbody>{Object.entries(data.weights).map(([k, w]) => <ScoreRow key={`${id}-${k}-${data.components[k]?.obtained ?? 'x'}`} id={id} comp={k} weight={w} value={data.components[k]} canEdit={isExaminer && !data.published} flash={flash} onSaved={reload} />)}</tbody></table></div>
+      {isExaminer && <Button size="sm" disabled={!data.complete || data.published} onClick={finalize}>{data.published ? 'Finalised' : 'Finalise result'}</Button>}
+      {!isExaminer && <p className="text-xs text-slate-500">View only. Marks are entered and finalised by the assigned supervisor.</p>}
       <p className="text-xs text-slate-500">Weights and the pass mark come from system configuration. A missing component is never counted as zero.</p>
     </Card>
   )
@@ -67,7 +67,7 @@ export function EvaluationPage() {
   const flash = useFlash()
   return (
     <div className="space-y-6">
-      <PageHeader icon={<FileText className="text-primary dark:text-blue-400" size={24} />} title="Feedback & Evaluation" hint="Enter marks for your assigned students. Final results are published by the Coordinator." />
+      <PageHeader icon={<FileText className="text-primary dark:text-blue-400" size={24} />} title="Feedback & Evaluation" hint="Enter and finalise marks for your assigned students. The Coordinator can view results but cannot change them." />
       <Flash flash={flash} />
       {loading && <LoadingRows rows={1} />}
       {error && <ErrorBox message={error} onRetry={reload} />}

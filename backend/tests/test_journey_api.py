@@ -89,13 +89,13 @@ def test_supervisor_scoping_and_meeting_rules():
 
 
 def test_evaluation_rules():
+    """Marks are the supervisor's: the Coordinator is read-only (full matrix in test_marks_permissions.py)."""
     c, sup = auth_header("coordinator"), auth_header("supervisor")
-    sid = client.get("/api/coordinator/results", headers=c).json()["items"][0]["student_id"]
-    assert client.put(f"/api/students/{sid}/evaluation/onsite_supervisor", json={"obtained": 30, "maximum": 40}, headers=sup).status_code in (403, 404)
-    assert client.put(f"/api/students/{sid}/evaluation/onsite_supervisor", json={"obtained": 50, "maximum": 40}, headers=c).status_code == 422
-    r = client.put(f"/api/students/{sid}/evaluation/onsite_supervisor", json={"obtained": 30, "maximum": 40}, headers=c)
-    assert r.status_code == 200 and r.json()["complete"] is False and r.json()["weighted_percent"] is None  # missing parts are not zero
-    assert client.post(f"/api/coordinator/students/{sid}/evaluation/publish", headers=c).status_code == 409
+    sid = client.get("/api/supervisor/students", headers=sup).json()["students"][0]["student_id"]
+    assert client.put(f"/api/students/{sid}/evaluation/onsite_supervisor", json={"obtained": 30, "maximum": 40}, headers=c).status_code == 403
+    assert client.put(f"/api/students/{sid}/evaluation/onsite_supervisor", json={"obtained": 50, "maximum": 40}, headers=sup).status_code in (409, 422)
+    assert client.post(f"/api/coordinator/students/{sid}/evaluation/publish", headers=c).status_code == 403
+    assert client.get(f"/api/students/{sid}/evaluation", headers=c).status_code == 200  # coordinator can still view
 
 
 def test_admin_only_endpoints_denied_to_others():

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.deps import require_roles
-from app.models import (AcademicSession, Registration, Role, StudentProfile, SupervisorAssignment, SupervisorProfile,
+from app.models import (AcademicSession, Batch, Registration, Role, Section, StudentProfile, SupervisorAssignment, SupervisorProfile,
                         User)
 
 router = APIRouter(prefix="/api", tags=["portal"])
@@ -21,6 +21,8 @@ def _student_row(reg: Registration, student: StudentProfile, user: User, supervi
         "semester": student.semester,
         "cgpa": float(student.cgpa) if student.cgpa is not None else None,
         "stage": reg.status,
+        "batch_id": reg.batch_id,
+        "section_id": reg.section_id,
         "supervisor": supervisor.full_name if supervisor else None,
     }
 
@@ -96,9 +98,14 @@ def coordinator_overview(user: User = Depends(require_roles(Role.coordinator)), 
                    & (SupervisorAssignment.ended_at.is_(None)))
         .group_by(User.full_name).order_by(User.full_name)
     ).all()
+    by_batch = db.execute(select(func.coalesce(Batch.name, "No batch"), func.count()).select_from(Registration)
+                          .outerjoin(Batch, Batch.id == Registration.batch_id).group_by(Batch.name).order_by(Batch.name)).all()
     return {
         "total_registered": total,
         "by_stage": by_stage,
+        "by_batch": {n: c for n, c in by_batch},
+        "unsectioned": db.scalar(select(func.count()).select_from(Registration).where(Registration.section_id.is_(None))) or 0,
+        "sections": db.scalar(select(func.count()).select_from(Section)) or 0,
         "without_supervisor": total - with_sup,
         "supervisor_workload": [{"supervisor": n, "students": c} for n, c in workload],
         "note": "Stage counts come from registrations.status. Verified-placement counts arrive with the placement module.",
@@ -108,12 +115,21 @@ def coordinator_overview(user: User = Depends(require_roles(Role.coordinator)), 
 @router.get("/coordinator/students")
 def coordinator_students(
     q: str = Query("", max_length=100),
+    batch_id: int | None = None,
+    section_id: int | None = None,
+    unsectioned: bool = False,
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
     user: User = Depends(require_roles(Role.coordinator)),
     db: Session = Depends(get_db),
 ):
     stmt = _base_query()
+    if batch_id:
+        stmt = stmt.where(Registration.batch_id == batch_id)
+    if section_id:
+        stmt = stmt.where(Registration.section_id == section_id)
+    if unsectioned:
+        stmt = stmt.where(Registration.section_id.is_(None))
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(User.full_name.ilike(like), StudentProfile.reg_no.ilike(like)))

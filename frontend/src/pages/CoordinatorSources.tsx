@@ -8,13 +8,25 @@ import { fmtDateTime } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
 import { useFlash } from '@/lib/useFlash'
 
+interface OrgApiStatus {
+  configured: boolean
+  base_url_configured: boolean
+  api_key_configured: boolean
+  host: string | null
+  organisations_path: string
+  opportunities_path: string
+  timeout_seconds: number
+  max_retries: number
+  max_pages: number
+}
+
 interface Src {
   key: string; name: string; enabled: boolean; permitted: boolean; note: string | null; interval_hours: number; implemented: boolean; last_run_at: string | null
   last_run: { ok: boolean; fetched: number; created: number; updated: number; duplicates: number; invalid: number; error: string | null; at: string } | null
 }
 
 export function CoordinatorSources() {
-  const { data, error, loading, reload } = useApi<{ items: Src[] }>('/api/coordinator/sources')
+  const { data, error, loading, reload } = useApi<{ items: Src[]; org_api?: OrgApiStatus }>('/api/coordinator/sources')
   const flash = useFlash()
   const patch = async (key: string, body: object, msg: string) => { try { await api(`/api/coordinator/sources/${key}`, { method: 'PATCH', body: JSON.stringify(body) }); flash.ok(msg); reload() } catch (e) { flash.fail(e) } }
   async function sync(key: string) {
@@ -31,6 +43,20 @@ export function CoordinatorSources() {
       <Flash flash={flash} />
       {loading && <LoadingRows />}
       {error && <ErrorBox message={error} onRetry={reload} />}
+      {data?.org_api && (
+        <Card className="space-y-2 border-blue-200 bg-blue-50/40 p-4 text-sm dark:border-blue-900/50 dark:bg-blue-950/20">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">Partner Organisation API Adapter (`ORG_API_*`)</h2>
+            <Pill value={data.org_api.configured ? 'completed' : 'pending_review'} />
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Status: <strong>{data.org_api.configured ? `Ready (${data.org_api.host})` : 'Waiting for ORG_API_BASE_URL in backend/.env'}</strong> ·
+            API Key: <strong>{data.org_api.api_key_configured ? 'Configured (masked)' : 'Not set'}</strong> ·
+            Endpoints: <code>{data.org_api.organisations_path}</code> &amp; <code>{data.org_api.opportunities_path}</code> ·
+            Timeout: {data.org_api.timeout_seconds}s · Max Retries: {data.org_api.max_retries}
+          </p>
+        </Card>
+      )}
       {data?.items.map((s) => (
         <Card key={s.key} className="space-y-2 p-4 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-semibold">{s.name}</p><div className="flex gap-2"><Pill value={s.enabled ? 'completed' : 'cancelled'} /><span className="text-xs">{s.enabled ? 'enabled' : 'disabled'}</span></div></div>

@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { BookOpen } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Card, Input } from '@/components/ui/primitives'
 import { EmptyState, ErrorBox, LoadingRows } from '@/components/States'
 import { Flash, PageHeader, selectCls } from '@/components/common'
-import { api, downloadFile } from '@/lib/api'
+import { api, ApiError, downloadFile, uploadWithProgress } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { fmtDate } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
@@ -16,15 +17,40 @@ export function Resources() {
   const { user } = useAuth()
   const { data, error, loading, reload } = useApi<{ items: Res[] }>('/api/resources')
   const flash = useFlash()
-  const [busy, setBusy] = useState(false)
+  const formRef = useRef<HTMLFormElement>(null)
+  const [resFile, setResFile] = useState<File | null>(null)
+  const [status, setStatus] = useState<UploadStatus>('idle')
+  const [progress, setProgress] = useState(0)
+  const [errMsg, setErrMsg] = useState<string | null>(null)
   const isCoord = user?.role === 'coordinator'
 
-  async function upload(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const form = e.currentTarget
-    setBusy(true)
-    try { await api('/api/coordinator/resources', { method: 'POST', body: new FormData(form) }); flash.ok('Resource uploaded.'); form.reset(); reload() } catch (er) { flash.fail(er) } finally { setBusy(false) }
+  async function doUpload() {
+    const form = formRef.current
+    if (!form || !resFile) return
+    const fd = new FormData(form)
+    fd.set('file', resFile)
+    setStatus('uploading')
+    setProgress(0)
+    setErrMsg(null)
+    try {
+      await uploadWithProgress('/api/coordinator/resources', fd, (pct) => setProgress(pct))
+      setStatus('success')
+      flash.ok('Resource uploaded.')
+      form.reset()
+      setResFile(null)
+      reload()
+    } catch (er) {
+      setStatus('error')
+      setErrMsg(er instanceof ApiError ? er.message : 'Resource upload failed.')
+      flash.fail(er)
+    }
   }
+
+  function upload(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    void doUpload()
+  }
+
   async function remove(id: number) {
     if (!window.confirm('Delete this resource?')) return
     try { await api(`/api/coordinator/resources/${id}`, { method: 'DELETE' }); reload() } catch (er) { flash.fail(er) }
@@ -36,13 +62,33 @@ export function Resources() {
       <Flash flash={flash} />
       {isCoord && (
         <Card className="p-5">
-          <form onSubmit={upload} className="grid gap-3 text-sm sm:grid-cols-2">
+          <form ref={formRef} onSubmit={upload} className="grid gap-3 text-sm sm:grid-cols-2">
             <label>Title *<Input name="title" required minLength={3} className="mt-1" /></label>
             <label>Category<select name="category" className={`${selectCls} mt-1 w-full`}><option value="template">Template</option><option value="policy">Policy</option><option value="guide">Guide</option><option value="general">General</option></select></label>
             <label>Audience<select name="audience" className={`${selectCls} mt-1 w-full`}><option value="all">Everyone</option><option value="students">Students</option><option value="supervisors">Supervisors</option></select></label>
             <label>Description<Input name="description" maxLength={500} className="mt-1" /></label>
-            <label className="sm:col-span-2">File (PDF, DOCX, XLSX, PPTX, PNG, JPG, up to 10 MB) *<input name="file" type="file" required accept=".pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg" className="mt-1 block" /></label>
-            <div className="sm:col-span-2"><Button type="submit" disabled={busy}>{busy ? 'Uploading…' : 'Upload'}</Button></div>
+            <div className="sm:col-span-2">
+              <FileUpload
+                label="Resource document *"
+                ariaLabel="Resource document file"
+                accept=".pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg"
+                allowedExtensions={['pdf', 'docx', 'xlsx', 'pptx', 'png', 'jpg', 'jpeg']}
+                maxSizeMB={10}
+                file={resFile}
+                onFileSelect={(f) => {
+                  setResFile(f)
+                  setStatus('idle')
+                  setProgress(0)
+                  setErrMsg(null)
+                }}
+                status={status}
+                progress={progress}
+                errorMessage={errMsg}
+                successMessage="Document uploaded and saved."
+                onRetry={() => void doUpload()}
+              />
+            </div>
+            <div className="sm:col-span-2"><Button type="submit" disabled={status === 'uploading' || !resFile}>{status === 'uploading' ? 'Uploading…' : 'Upload'}</Button></div>
           </form>
         </Card>
       )}

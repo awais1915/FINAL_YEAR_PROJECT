@@ -1,9 +1,10 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Briefcase, Download, Plus, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Badge, Card, Input } from '@/components/ui/primitives'
 import { EmptyState, ErrorBox, LoadingRows } from '@/components/States'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, uploadWithProgress } from '@/lib/api'
 import { useApi } from '@/lib/useApi'
 import { MODE_LABEL, type Opportunity, type Page } from '@/lib/opportunities'
 
@@ -175,13 +176,17 @@ function ManualForm({ orgs, onOrgAdded, onDone, onError }: { orgs: Org[]; onOrgA
 }
 
 function ImportPanel({ onDone }: { onDone: (t: string) => void }) {
-  const ref = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<UploadStatus>('idle')
+  const [progress, setProgress] = useState(0)
 
-  const send = (path: string) => { const fd = new FormData(); fd.append('file', file as File); return api<Preview & { created?: number }>(path, { method: 'POST', body: fd }) }
+  const send = (path: string) => {
+    const fd = new FormData()
+    fd.append('file', file as File)
+    return uploadWithProgress<Preview & { created?: number }>(path, fd, (pct) => setProgress(pct))
+  }
 
   async function downloadTemplate() {
     const t = await api<{ filename: string; csv: string }>('/api/coordinator/import/template')
@@ -192,16 +197,27 @@ function ImportPanel({ onDone }: { onDone: (t: string) => void }) {
     URL.revokeObjectURL(a.href)
   }
   async function doPreview() {
-    setBusy(true); setErr(null)
-    try { setPreview(await send('/api/coordinator/import/preview')) } catch (e) { setPreview(null); setErr(e instanceof ApiError ? e.message : 'Preview failed') } finally { setBusy(false) }
+    setStatus('uploading'); setProgress(0); setErr(null)
+    try {
+      setPreview(await send('/api/coordinator/import/preview'))
+      setStatus('success')
+    } catch (e) {
+      setPreview(null)
+      setStatus('error')
+      setErr(e instanceof ApiError ? e.message : 'Preview failed')
+    }
   }
   async function doCommit() {
-    setBusy(true); setErr(null)
+    setStatus('uploading'); setProgress(0); setErr(null)
     try {
       const r = await send('/api/coordinator/import/commit')
+      setStatus('success')
       onDone(`Imported ${r.created} opportunities as pending review.`)
-      setFile(null); setPreview(null); if (ref.current) ref.current.value = ''
-    } catch (e) { setErr(e instanceof ApiError ? e.message : 'Import failed') } finally { setBusy(false) }
+      setFile(null); setPreview(null)
+    } catch (e) {
+      setStatus('error')
+      setErr(e instanceof ApiError ? e.message : 'Import failed')
+    }
   }
 
   return (
@@ -210,9 +226,27 @@ function ImportPanel({ onDone }: { onDone: (t: string) => void }) {
         <h2 className="flex items-center gap-2 font-semibold"><Upload size={16} /> Import from CSV / Excel</h2>
         <Button variant="outline" size="sm" onClick={downloadTemplate}><Download size={14} /> Template</Button>
       </div>
-      <input ref={ref} type="file" accept=".csv,.xlsx" aria-label="Import file" className="text-sm" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setPreview(null); setErr(null) }} />
-      {file && <div><Button size="sm" onClick={doPreview} disabled={busy}>{busy ? 'Checking…' : 'Check file'}</Button></div>}
-      {err && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{err}</p>}
+      <FileUpload
+        label="Opportunities spreadsheet (CSV or Excel)"
+        ariaLabel="Import file"
+        accept=".csv,.xlsx"
+        allowedExtensions={['csv', 'xlsx']}
+        maxSizeMB={2}
+        file={file}
+        onFileSelect={(f) => {
+          setFile(f)
+          setPreview(null)
+          setErr(null)
+          setStatus('idle')
+          setProgress(0)
+        }}
+        status={status}
+        progress={progress}
+        errorMessage={err}
+        successMessage={preview ? `Checked ${preview.total} rows (${preview.valid} valid).` : 'File processed.'}
+        onRetry={() => void doPreview()}
+      />
+      {file && <div><Button size="sm" onClick={doPreview} disabled={status === 'uploading'}>{status === 'uploading' ? 'Checking…' : 'Check file'}</Button></div>}
       {preview && (
         <div className="space-y-2 text-sm">
           <p>{preview.valid} of {preview.total} rows are valid.</p>
@@ -230,7 +264,7 @@ function ImportPanel({ onDone }: { onDone: (t: string) => void }) {
             </table>
           </div>
           {preview.valid === preview.total && preview.total > 0
-            ? <Button size="sm" onClick={doCommit} disabled={busy}>Import {preview.total} rows for review</Button>
+            ? <Button size="sm" onClick={doCommit} disabled={status === 'uploading'}>Import {preview.total} rows for review</Button>
             : <p className="text-xs text-slate-500">Fix the listed rows and check the file again. Nothing is imported unless every row is valid.</p>}
         </div>
       )}

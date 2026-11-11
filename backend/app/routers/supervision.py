@@ -13,6 +13,7 @@ from app.audit import audit
 from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.domain.analytics import placement_state
+from app.domain.allocation import Sup, Unit, plan_allocation
 from app.domain.grading import DEFAULT_PASS_PERCENT, DEFAULT_WEIGHTS, ComponentScore, compute_result, validate_weights
 from app.domain.meetings import DEFAULT_MEETING_INTERVAL_DAYS, meeting_status, validate_teams_link
 from app.domain.opportunities import is_safe_url
@@ -58,7 +59,7 @@ class AssignIn(BaseModel):
     reason: str | None = Field(None, max_length=200)
 
 
-def _assign(db: Session, actor: User, student_id: int, supervisor_id: int, reason: str | None) -> None:
+def _assign(db: Session, actor: User, student_id: int, supervisor_id: int, reason: str | None, source: str = "manual") -> None:
     reg = active_registration(db, student_id)
     if reg is None:
         raise HTTPException(404, "Student has no registration")
@@ -71,9 +72,9 @@ def _assign(db: Session, actor: User, student_id: int, supervisor_id: int, reaso
             raise HTTPException(409, "Student is already assigned to this supervisor.")
         cur.ended_at = datetime.now(timezone.utc)  # history is kept, never deleted
         db.flush()
-    db.add(SupervisorAssignment(registration_id=reg.id, supervisor_id=supervisor_id, reason=reason or ("reassigned" if cur else "assigned")))
+    db.add(SupervisorAssignment(registration_id=reg.id, supervisor_id=supervisor_id, reason=reason or ("reassigned" if cur else "assigned"), source=source))
     notify(db, [student_id, supervisor_id], "assignment", "Supervisor assignment", "A faculty supervisor assignment was made or changed.")
-    audit(db, actor, "assignment.reassign" if cur else "assignment.assign", "registration", reg.id, {"supervisor_id": supervisor_id})
+    audit(db, actor, "assignment.reassign" if cur else "assignment.assign", "registration", reg.id, {"supervisor_id": supervisor_id, "source": source})
 
 
 @router.post("/coordinator/assignments", status_code=201)
@@ -85,19 +86,20 @@ def assign(data: AssignIn, user: User = Depends(coord), db: Session = Depends(ge
 
 @router.post("/coordinator/assignments/auto")
 def auto_assign(user: User = Depends(coord), db: Session = Depends(get_db)):
-    """Balanced assignment of every unassigned student to the least-loaded supervisor. Coordinator can still reassign."""
+    """Quick balanced assignment of every unassigned student (capacity-aware, never touches existing assignments).
+    The reviewed preview/apply flow lives in /api/coordinator/allocation/auto/*."""
     ov = assignments_overview(user, db)
-    load = {s["id"]: s["students"] for s in ov["supervisors"]}
-    if not load:
+    if not ov["supervisors"]:
         raise HTTPException(409, "No supervisors are available.")
+    caps = dict(db.execute(select(SupervisorProfile.user_id, SupervisorProfile.max_students)).all())
+    plan = plan_allocation([Sup(s["id"], s["name"], s["students"], caps.get(s["id"])) for s in ov["supervisors"]],
+                           [Unit(f"s{u['student_id']}", u["reg_no"], (u["student_id"],)) for u in ov["unassigned"]], "student")
     n = 0
-    for s in ov["unassigned"]:
-        sup = min(load, key=lambda k: (load[k], k))
-        _assign(db, user, s["student_id"], sup, "auto-balanced")
-        load[sup] += 1
+    for d in plan.assigned:
+        _assign(db, user, d.reg_ids[0], d.supervisor_id, "auto-balanced", source="auto")
         n += 1
     db.commit()
-    return {"assigned": n}
+    return {"assigned": n, "unassigned": len(plan.unassigned)}
 
 
 # ============================ Logs and reports (student) ============================
@@ -539,44 +541,75 @@ class ScoreIn(BaseModel):
     comments: str | None = Field(None, max_length=2000)
 
 
-SUPERVISOR_COMPONENTS = {"faculty_evaluation", "activity_log"}
+# Marks are entered, edited and finalised ONLY by the Faculty Supervisor/Examiner assigned to the student. The Coordinator
+# has read-only access (results, reports, CSV export). This is enforced by the dependency below, not by the UI.
+examiner_only = require_roles(Role.supervisor)
 
 
-@router.put("/students/{student_id}/evaluation/{component}")
-def put_score(student_id: int, component: str, data: ScoreIn, user: User = Depends(staff), db: Session = Depends(get_db)):
-    require_student_access(db, user, student_id)
+def _score_row(db: Session, user: User, student_id: int, component: str) -> tuple[Evaluation | None, dict]:
+    require_student_access(db, user, student_id)  # 404 for students outside the supervisor's scope
     weights, _ = _weights_and_pass(db)
     if component not in weights:
         raise HTTPException(404, "Unknown evaluation component")
-    if user.role is Role.supervisor and component not in SUPERVISOR_COMPONENTS:
-        raise HTTPException(403, "Supervisors can enter only the faculty evaluation and activity-log components.")
+    row = db.scalar(select(Evaluation).where(Evaluation.student_id == student_id, Evaluation.component == component).with_for_update())
+    if row is not None and row.published:
+        raise HTTPException(409, "These marks are finalised and can no longer be changed.")
+    return row, weights
+
+
+@router.put("/students/{student_id}/evaluation/{component}")
+@router.patch("/students/{student_id}/evaluation/{component}")
+def put_score(student_id: int, component: str, data: ScoreIn, user: User = Depends(examiner_only), db: Session = Depends(get_db)):
+    row, _ = _score_row(db, user, student_id, component)
     if data.obtained > data.maximum:
         raise HTTPException(422, "Obtained marks cannot exceed the maximum.")
-    row = db.scalar(select(Evaluation).where(Evaluation.student_id == student_id, Evaluation.component == component))
-    if row is not None and row.published and user.role is not Role.coordinator:
-        raise HTTPException(409, "Published results can only be changed by the Coordinator.")
+    before = None if row is None else {"obtained": float(row.obtained), "maximum": float(row.maximum), "comments": row.comments}
     if row is None:
         row = Evaluation(student_id=student_id, component=component, obtained=data.obtained, maximum=data.maximum, entered_by=user.id)
         db.add(row)
     row.obtained, row.maximum, row.comments, row.entered_by = data.obtained, data.maximum, data.comments, user.id
-    if row.published:
-        row.published = False  # an edited score must be re-published
-    audit(db, user, "evaluation.score", "evaluation", f"{student_id}:{component}", {"obtained": data.obtained, "maximum": data.maximum})
+    audit(db, user, "evaluation.score.create" if before is None else "evaluation.score.update", "evaluation", f"{student_id}:{component}",
+          {"before": before, "after": {"obtained": data.obtained, "maximum": data.maximum, "comments": bool(data.comments)}})
     db.commit()
     return _result(db, student_id, only_published=False)
+
+
+@router.delete("/students/{student_id}/evaluation/{component}")
+def delete_score(student_id: int, component: str, user: User = Depends(examiner_only), db: Session = Depends(get_db)):
+    row, _ = _score_row(db, user, student_id, component)
+    if row is None:
+        raise HTTPException(404, "No mark has been entered for this component.")
+    audit(db, user, "evaluation.score.delete", "evaluation", f"{student_id}:{component}", {"before": {"obtained": float(row.obtained), "maximum": float(row.maximum)}})
+    db.delete(row)
+    db.commit()
+    return _result(db, student_id, only_published=False)
+
+
+def _finalize(db: Session, user: User, student_id: int) -> dict:
+    require_student_access(db, user, student_id)
+    res = _result(db, student_id, only_published=False)
+    if not res["complete"]:
+        raise HTTPException(409, "Cannot finalise: missing components: " + ", ".join(res["missing"]))
+    for e in db.scalars(select(Evaluation).where(Evaluation.student_id == student_id).with_for_update()):
+        e.published = True
+    notify(db, [student_id], "result", "Your internship result is published", None)
+    audit(db, user, "evaluation.finalize", "student", student_id, {"weighted_percent": res["weighted_percent"], "passed": res["passed"]})
+    db.commit()
+    return _result(db, student_id, only_published=False)
+
+
+@router.post("/students/{student_id}/evaluation/finalize")
+def finalize_result(student_id: int, user: User = Depends(examiner_only), db: Session = Depends(get_db)):
+    """The assigned examiner finalises (publishes) a complete result; afterwards no one can edit it."""
+    return _finalize(db, user, student_id)
 
 
 @router.post("/coordinator/students/{student_id}/evaluation/publish")
 def publish_result(student_id: int, user: User = Depends(coord), db: Session = Depends(get_db)):
-    res = _result(db, student_id, only_published=False)
-    if not res["complete"]:
-        raise HTTPException(409, "Cannot publish: missing components: " + ", ".join(res["missing"]))
-    for e in db.scalars(select(Evaluation).where(Evaluation.student_id == student_id)):
-        e.published = True
-    notify(db, [student_id], "result", "Your internship result is published", None)
-    audit(db, user, "evaluation.publish", "student", student_id)
+    """Kept for backward compatibility: the Coordinator may not publish or alter marks."""
+    audit(db, user, "evaluation.denied", "student", student_id, {"reason": "coordinator is read-only"})
     db.commit()
-    return _result(db, student_id, only_published=False)
+    raise HTTPException(403, "The Coordinator has read-only access to marks. The assigned supervisor finalises results.")
 
 
 @router.get("/coordinator/results")

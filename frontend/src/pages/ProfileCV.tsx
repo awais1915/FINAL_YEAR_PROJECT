@@ -1,9 +1,10 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { CheckCircle2, FileText, UserCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Badge, Card, Input } from '@/components/ui/primitives'
 import { ErrorBox, LoadingRows } from '@/components/States'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, uploadWithProgress } from '@/lib/api'
 import { useApi } from '@/lib/useApi'
 
 interface Profile {
@@ -87,16 +88,29 @@ function PreferencesForm({ p, onSaved, onError }: { p: Profile; onSaved: () => v
 }
 
 function CvPanel({ p, onChanged, say, onError }: { p: Profile; onChanged: () => void; say: (ok: boolean, t: string) => void; onError: (e: unknown) => void }) {
-  const ref = useRef<HTMLInputElement>(null)
-  const [busy, setBusy] = useState(false)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [status, setStatus] = useState<UploadStatus>('idle')
+  const [progress, setProgress] = useState(0)
+  const [errMsg, setErrMsg] = useState<string | null>(null)
   const cvId = p.current_cv?.id ?? null
   const ext = useApi<Extraction>(cvId ? `/api/cv/${cvId}/extraction` : null)
 
   async function upload(file: File) {
-    const fd = new FormData(); fd.append('file', file)
-    setBusy(true)
-    try { await api('/api/student/cv', { method: 'POST', body: fd }); say(true, 'CV uploaded. Please review the extracted details below.'); onChanged() }
-    catch (e) { onError(e) } finally { setBusy(false); if (ref.current) ref.current.value = '' }
+    const fd = new FormData()
+    fd.append('file', file)
+    setStatus('uploading')
+    setProgress(0)
+    setErrMsg(null)
+    try {
+      await uploadWithProgress('/api/student/cv', fd, (pct) => setProgress(pct))
+      setStatus('success')
+      say(true, 'CV uploaded. Please review the extracted details below.')
+      onChanged()
+    } catch (e) {
+      setStatus('error')
+      setErrMsg(e instanceof ApiError ? e.message : 'CV upload failed.')
+      onError(e)
+    }
   }
   async function download() {
     try {
@@ -112,11 +126,33 @@ function CvPanel({ p, onChanged, say, onError }: { p: Profile; onChanged: () => 
   return (
     <Card className="space-y-4 p-5">
       <h2 className="flex items-center gap-2 font-semibold"><FileText size={16} /> CV</h2>
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <input ref={ref} type="file" accept=".pdf,.docx" aria-label="Upload CV (PDF or DOCX)" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f) }} />
-        {busy && <span>Uploading and reading your CV…</span>}
-      </div>
-      <p className="text-xs text-slate-500 dark:text-slate-400">PDF or DOCX, up to 5 MB. Text-based CVs only. Uploading a new file keeps the old version in your history. Contact details are not extracted.</p>
+      <FileUpload
+        label="Upload or replace your CV"
+        ariaLabel="Upload CV (PDF or DOCX)"
+        accept=".pdf,.docx"
+        allowedExtensions={['pdf', 'docx']}
+        maxSizeMB={5}
+        file={selectedFile}
+        onFileSelect={(f) => {
+          setSelectedFile(f)
+          setStatus('idle')
+          setProgress(0)
+          setErrMsg(null)
+        }}
+        status={status}
+        progress={progress}
+        errorMessage={errMsg}
+        successMessage="CV uploaded and parsed on server."
+        onRetry={() => selectedFile && void upload(selectedFile)}
+      />
+      {selectedFile && status !== 'uploading' && (
+        <div>
+          <Button size="sm" onClick={() => void upload(selectedFile)}>
+            Upload Selected CV
+          </Button>
+        </div>
+      )}
+      <p className="text-xs text-slate-500 dark:text-slate-400">Text-based CVs only. Uploading a new file keeps the old version in your history. Contact details are not extracted.</p>
       {!p.current_cv && <p className="text-sm text-slate-600 dark:text-slate-400">No CV uploaded yet.</p>}
       {p.current_cv && (
         <div className="flex flex-wrap items-center gap-3 text-sm">

@@ -77,3 +77,64 @@ export async function downloadFile(path: string, filename: string): Promise<void
   a.click()
   URL.revokeObjectURL(url)
 }
+
+/**
+ * Real HTTP multipart upload with byte-level transfer progress via XMLHttpRequest.
+ * Never reports 100% completion until the server confirms a 2xx response.
+ */
+export function uploadWithProgress<T>(
+  path: string,
+  formData: FormData,
+  onProgress?: (percent: number, loaded: number, total: number) => void,
+  method: 'POST' | 'PUT' = 'POST',
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open(method, `${API_BASE}${path}`, true)
+    const token = tokenStore.get()
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+
+    xhr.upload.onprogress = (ev: ProgressEvent) => {
+      if (ev.lengthComputable && ev.total > 0 && onProgress) {
+        // Cap at 95% while awaiting server validation/confirmation
+        const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 95))
+        onProgress(pct, ev.loaded, ev.total)
+      }
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (onProgress) onProgress(100, 1, 1)
+        try {
+          resolve(JSON.parse(xhr.responseText || '{}') as T)
+        } catch {
+          resolve({} as T)
+        }
+        return
+      }
+      if (xhr.status === 401 && token && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/demo-login')) {
+        tokenStore.clear()
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+      }
+      let detail: unknown = xhr.statusText || 'Upload failed'
+      try {
+        const parsed = JSON.parse(xhr.responseText)
+        detail = parsed?.detail?.message ?? parsed?.detail ?? detail
+      } catch {
+        /* non-JSON error */
+      }
+      reject(new ApiError(xhr.status, describeDetail(detail)))
+    }
+
+    xhr.onerror = () => {
+      reject(new ApiError(0, 'Network error or interrupted upload. Please check your connection and retry.'))
+    }
+
+    xhr.onabort = () => {
+      reject(new ApiError(0, 'Upload was cancelled.'))
+    }
+
+    xhr.send(formData)
+  })
+}
+

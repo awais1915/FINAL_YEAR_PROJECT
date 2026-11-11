@@ -37,12 +37,15 @@ def validate_document(filename: str, content: bytes, allowed: set[str], max_byte
                     raise FileError("The file is too large when unpacked.")
         except zipfile.BadZipFile:
             raise FileError(f"The file is corrupt or not a valid {ext.upper()}.")
+    elif ext == "csv":
+        if b"\x00" in content[:8192] or content.startswith((b"PK\x03\x04", b"%PDF-", b"MZ")):
+            raise FileError("The file is not a valid CSV text file.")
     else:
         raise FileError("Unsupported file type.")
     return "jpg" if ext == "jpeg" else ext
 
 
-MEDIA = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg",
+MEDIA = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "csv": "text/csv",
          "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
          "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
          "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}

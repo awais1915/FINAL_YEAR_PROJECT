@@ -34,7 +34,12 @@ export function CoordinatorReports() {
         </div>
       )}
       <section className="space-y-3">
-        <h2 className="font-semibold">Results management</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">Student Marks &amp; Evaluation Reports (Read-Only)</h2>
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            Coordinator View Only — Marks entered by Assigned Supervisors
+          </span>
+        </div>
         {r.loading && <LoadingRows rows={1} />}
         {r.error && <ErrorBox message={r.error} onRetry={r.reload} />}
         {r.data?.items.length === 0 && <EmptyState title="No students" />}
@@ -43,7 +48,7 @@ export function CoordinatorReports() {
             <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
               <div><span className="font-semibold">{s.name}</span> <span className="text-slate-500">{s.reg_no}</span></div>
               <div className="flex items-center gap-2"><span>{s.complete ? `${s.weighted_percent}%` : 'incomplete'}</span>{s.complete && <Pill value={s.passed ? 'completed' : 'rejected'} />}{s.published && <Pill value="reviewed" />}
-                <Button size="sm" variant="outline" onClick={() => setSel(sel === s.student_id ? null : s.student_id)} aria-expanded={sel === s.student_id}>{sel === s.student_id ? 'Close' : 'Marks'}</Button></div>
+                <Button size="sm" variant="outline" onClick={() => setSel(sel === s.student_id ? null : s.student_id)} aria-expanded={sel === s.student_id}>{sel === s.student_id ? 'Close' : 'View marks'}</Button></div>
             </Card>
             {sel === s.student_id && <EvaluationPanel id={s.student_id} flash={flash} />}
           </div>))}</div>

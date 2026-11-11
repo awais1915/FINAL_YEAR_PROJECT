@@ -27,50 +27,9 @@ The **AI-Powered Internship Placement and Monitoring System** is a centralized f
 
 ---
 
-## 🚀 Quick Start & How to Run
+## 🚀 Quick Start
 
-### Prerequisites
-- Python 3.12+ (installed and accessible in PATH)
-- Node.js v20+ / npm v10+
-- PostgreSQL 18.6 running locally on port 5432 with database `internship_placement`
-
----
-
-### Step 1: Start the FastAPI Backend
-
-Open a terminal (PowerShell or Bash) and navigate to the project directory:
-
-```bash
-cd "d:\Final Year project\backend"
-
-# Activate Python virtual environment
-.\.venv\Scripts\Activate.ps1
-
-# Run database migrations (already up to date)
-alembic upgrade head
-
-# Start the FastAPI development server
-uvicorn app.main:app --reload --port 8000
-```
-Backend API will be accessible at:
-- **API Root**: `http://localhost:8000`
-- **Swagger Interactive API Docs**: `http://localhost:8000/docs`
-- **Health Check**: `http://localhost:8000/health`
-
----
-
-### Step 2: Start the React Frontend
-
-Open a second terminal:
-
-```bash
-cd "d:\Final Year project\frontend"
-
-# Start Vite dev server
-npm run dev
-```
-The frontend portal will launch at:
-- **URL**: `http://localhost:5173`
+Full, current instructions (Windows/PowerShell, database setup, seed data, tests, manual checklist): **[docs/RUN_LOCALLY.md](docs/RUN_LOCALLY.md)**. Module status: [docs/implementation-status.md](docs/implementation-status.md). Known issues: [docs/known-issues.md](docs/known-issues.md).
 
 ---
 

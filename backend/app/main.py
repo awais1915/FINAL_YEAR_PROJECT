@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.db import engine
-from app.routers import auth, portal
+from app.routers import ai, auth, insights, integrations, opportunities, platform, portal, profile, supervision, workflow
 
 settings.validate_runtime()
 
@@ -33,6 +33,11 @@ async def security_headers(request: Request, call_next):
 
 app.include_router(auth.router)
 app.include_router(portal.router)
+app.include_router(opportunities.router)
+app.include_router(profile.router)
+app.include_router(ai.router)
+for _r in (workflow.router, supervision.router, platform.router, insights.router, integrations.router):
+    app.include_router(_r)
 
 
 @app.get("/health")

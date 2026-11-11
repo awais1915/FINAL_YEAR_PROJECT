@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 480
     cors_origins: str = "http://localhost:5173"
 
+    upload_dir: str = "storage"  # outside any public/static directory; set an absolute path in production
+    cv_max_bytes: int = 5 * 1024 * 1024
+    ai_model: str = "bge-small"  # bge-small | minilm | bge-base | tfidf (fallback is automatic if the model is unavailable)
+
     env: str = "development"  # development | staging | production
     auth_mode: str = "demo"  # demo | microsoft
     # Demo auth is allowed in "development"; in "staging" only with this explicit flag; never in "production".

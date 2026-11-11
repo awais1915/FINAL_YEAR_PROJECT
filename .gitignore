@@ -33,3 +33,12 @@ uploads/
 .idea/
 .DS_Store
 Thumbs.db
+
+storage/
+
+# Database dumps (may contain private data)
+*.dump
+*.sql.gz
+*.zip
+.pytest_cache/
+storage/

@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api", tags=["portal"])
 def _student_row(reg: Registration, student: StudentProfile, user: User, supervisor: User | None) -> dict:
     return {
         "registration_id": reg.id,
+        "student_id": student.user_id,
         "name": user.full_name,
         "reg_no": student.reg_no,
         "department": student.department,

@@ -1,0 +1,48 @@
+import { Globe } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/primitives'
+import { ErrorBox, LoadingRows } from '@/components/States'
+import { Flash, PageHeader, Pill } from '@/components/common'
+import { api } from '@/lib/api'
+import { fmtDateTime } from '@/lib/format'
+import { useApi } from '@/lib/useApi'
+import { useFlash } from '@/lib/useFlash'
+
+interface Src {
+  key: string; name: string; enabled: boolean; permitted: boolean; note: string | null; interval_hours: number; implemented: boolean; last_run_at: string | null
+  last_run: { ok: boolean; fetched: number; created: number; updated: number; duplicates: number; invalid: number; error: string | null; at: string } | null
+}
+
+export function CoordinatorSources() {
+  const { data, error, loading, reload } = useApi<{ items: Src[] }>('/api/coordinator/sources')
+  const flash = useFlash()
+  const patch = async (key: string, body: object, msg: string) => { try { await api(`/api/coordinator/sources/${key}`, { method: 'PATCH', body: JSON.stringify(body) }); flash.ok(msg); reload() } catch (e) { flash.fail(e) } }
+  async function sync(key: string) {
+    try {
+      const r = await api<{ ok: boolean; fetched: number; created: number; updated: number; duplicates: number; invalid: number; error: string | null }>(`/api/coordinator/sources/${key}/sync`, { method: 'POST' })
+      if (r.ok) flash.ok(`Fetched ${r.fetched}: ${r.created} new (pending review), ${r.updated} updated, ${r.duplicates} duplicates, ${r.invalid} skipped.`)
+      else flash.fail(new Error(r.error ?? 'Synchronisation failed'))
+      reload()
+    } catch (e) { flash.fail(e) }
+  }
+  return (
+    <div className="space-y-6">
+      <PageHeader icon={<Globe className="text-primary dark:text-blue-400" size={24} />} title="External Opportunity Sources" hint="Discovered listings always go to the review queue; nothing is published automatically." />
+      <Flash flash={flash} />
+      {loading && <LoadingRows />}
+      {error && <ErrorBox message={error} onRetry={reload} />}
+      {data?.items.map((s) => (
+        <Card key={s.key} className="space-y-2 p-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-semibold">{s.name}</p><div className="flex gap-2"><Pill value={s.enabled ? 'completed' : 'cancelled'} /><span className="text-xs">{s.enabled ? 'enabled' : 'disabled'}</span></div></div>
+          <p className="text-xs text-slate-600 dark:text-slate-400">{s.note}</p>
+          <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={s.permitted} disabled={!s.implemented} onChange={(e) => patch(s.key, { permitted: e.target.checked }, 'Saved.')} />I reviewed this provider&apos;s terms and this use is permitted</label>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={!s.implemented || !s.permitted} onClick={() => patch(s.key, { enabled: !s.enabled }, s.enabled ? 'Source disabled.' : 'Source enabled.')}>{s.enabled ? 'Disable' : 'Enable'}</Button>
+            <Button size="sm" disabled={!s.implemented || !s.enabled} onClick={() => sync(s.key)}>Synchronise now</Button>
+          </div>
+          {s.last_run && <p className="text-xs text-slate-500">Last run {fmtDateTime(s.last_run.at)}: {s.last_run.ok ? `${s.last_run.fetched} fetched, ${s.last_run.created} new, ${s.last_run.updated} updated, ${s.last_run.duplicates} duplicates, ${s.last_run.invalid} skipped` : `failed (${s.last_run.error})`}</p>}
+        </Card>))}
+      <p className="text-xs text-slate-500">Review new records in Internship Opportunities (filter by status &ldquo;pending review&rdquo;). Remote listings are not assumed to accept applicants from Pakistan. For scheduled runs use: python -m app.services.sync</p>
+    </div>
+  )
+}

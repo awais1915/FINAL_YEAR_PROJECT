@@ -1,0 +1,10 @@
+"""Pure synchronisation policy (no database imports, so it is unit-testable anywhere)."""
+from datetime import datetime, timedelta
+
+MIN_INTERVAL_HOURS = 1
+KEEP_TYPES = {"internship", "graduate", "entry_level"}  # experienced/unknown listings are filtered out by default
+
+
+def due(src, now: datetime) -> bool:
+    """A source is due only if enabled AND the Coordinator marked its terms as reviewed AND its interval elapsed."""
+    return bool(src.enabled and src.permitted and (src.last_run_at is None or now - src.last_run_at >= timedelta(hours=max(src.interval_hours, MIN_INTERVAL_HOURS))))

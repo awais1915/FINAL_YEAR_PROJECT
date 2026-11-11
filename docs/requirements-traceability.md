@@ -45,3 +45,26 @@ Source: SRS draft v0.1 functional requirements (FR-001..FR-153) read in Sections
 | U-05 meeting interval 14 days | Meetings | 7 | Todo (config) | T-MTG-03 |
 | NFRs (SRS 9) | All | 9 | Not yet reviewed | - |
 
+
+## Role adaptation (decision D-002)
+SRS roles Super Admin, Company Representative and HoD are not login roles. Their duties map as follows: platform configuration, audit view and user management -> Coordinator; company applicant review, offer and site-supervisor evaluation -> recorded by Coordinator (or uploaded by Student) as records; HoD oversight -> Coordinator dashboard. Status: Role-adapted; revisit if CUST requires a separate HoD view.
+
+## Epic traceability (build checkpoint "full-scope v1")
+| Epic | Backend | Frontend page | Tests | Status |
+|---|---|---|---|---|
+| E1 Authentication, roles, import | `routers/auth.py`, `deps.py`, `routers/platform.py` | Login, Students & Supervisors | `test_auth.py`, `test_backbone.py`, `domain/test_more.py` | Partial (SSO blocked) |
+| E2 Profile and CV | `routers/profile.py`, `domain/cv.py`, `domain/skills.py` | ProfileCV | `domain/test_cv.py`, `test_profile_api.py` | Built |
+| E3 Opportunities | `routers/opportunities.py`, `domain/opportunities.py` | StudentOpportunities, CoordinatorOpportunities | `domain/test_opportunities.py`, `test_opportunities_api.py` | Built |
+| E4 AI matching | `app/ai/`, `routers/ai.py` | Recommendations | `tests/ai/test_ai.py`, `test_ai_api.py` | Built |
+| E5 Applications | `routers/workflow.py`, `domain/lifecycle.py` | StudentOpportunities (apply), StudentApplications, CoordinatorPlacement | `domain/test_domain.py`, `test_journey_api.py` | Built |
+| E6 Offers, placement | `routers/workflow.py` | StudentApplications, SelfFound, CoordinatorPlacement | same | Built |
+| E7 Assignment | `routers/supervision.py` | CoordinatorStudents | `test_journey_api.py` (scoping) | Built |
+| E8 Logs and reports | `routers/supervision.py` | StudentLogs, SupervisorProgress | `test_journey_api.py` | Built |
+| E9 Meetings | `routers/supervision.py`, `domain/meetings.py` | Meetings | `domain/test_domain.py`, `test_journey_api.py` | Built |
+| E10 Notifications | `routers/platform.py`, `access.py` | Notifications | - | Built (in-app only) |
+| E11 Resources | `routers/platform.py`, `domain/files.py` | Resources, Announcements | `domain/test_more.py` | Built |
+| E12 Evaluation | `routers/supervision.py`, `domain/grading.py` | Evaluation, StudentResults, CoordinatorReports | `domain/test_domain.py`, `test_journey_api.py` | Built |
+| E13 Analytics | `routers/insights.py`, `domain/analytics.py` | 3 dashboards, CoordinatorReports | `domain/test_more.py` | Built |
+| E14 Sessions/config | `routers/platform.py` | CoordinatorSettings | - | Built |
+| E15 Audit | `audit.py`, `routers/platform.py` | CoordinatorSettings | `test_backbone.py` | Built |
+| External discovery | `integrations/`, `services/sync.py` | CoordinatorSources | `tests/test_jobicy.py`, `test_sync_logic.py` | Built (live call unverified) |

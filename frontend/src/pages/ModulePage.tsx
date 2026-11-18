@@ -4,6 +4,7 @@ import { Card } from '@/components/ui/primitives'
 import { useAuth } from '@/lib/auth'
 import type { Role } from '@/lib/api'
 import { NAV } from '@/lib/nav'
+import { Announcements } from '@/pages/Announcements'
 import { CoordinatorHome } from '@/pages/CoordinatorHome'
 import { CoordinatorOpportunities } from '@/pages/CoordinatorOpportunities'
 import { CoordinatorPlacement } from '@/pages/CoordinatorPlacement'
@@ -21,6 +22,7 @@ import { SelfFound } from '@/pages/SelfFound'
 import { StudentApplications } from '@/pages/StudentApplications'
 import { StudentHome } from '@/pages/StudentHome'
 import { StudentLogs } from '@/pages/StudentLogs'
+import { StudentOffers } from '@/pages/StudentOffers'
 import { StudentOpportunities } from '@/pages/StudentOpportunities'
 import { StudentResults } from '@/pages/StudentResults'
 import { SupervisorHome } from '@/pages/SupervisorHome'
@@ -28,21 +30,45 @@ import { SupervisorProgress } from '@/pages/SupervisorProgress'
 import { SupervisorStudents } from '@/pages/SupervisorStudents'
 import { Support } from '@/pages/Support'
 
-// One entry per screen. Every nav item resolves to a real, API-connected page.
 const PAGES: Record<Role, Record<string, () => ReactElement>> = {
   student: {
-    dashboard: () => <StudentHome />, internships: () => <StudentOpportunities />, recommendations: () => <Recommendations />,
-    applications: () => <StudentApplications />, profile: () => <ProfileCV />, 'self-found': () => <SelfFound />, logs: () => <StudentLogs />,
-    results: () => <StudentResults />, resources: () => <Resources />, meetings: () => <Meetings />, support: () => <Support />, notifications: () => <Notifications />,
+    dashboard: () => <StudentHome />,
+    internships: () => <StudentOpportunities />,
+    recommendations: () => <Recommendations />,
+    applications: () => <StudentApplications />,
+    offers: () => <StudentOffers />,
+    profile: () => <ProfileCV />,
+    'self-found': () => <SelfFound />,
+    logs: () => <StudentLogs />,
+    results: () => <StudentResults />,
+    resources: () => <Resources />,
+    meetings: () => <Meetings />,
+    announcements: () => <Announcements />,
+    support: () => <Support />,
+    notifications: () => <Notifications />,
   },
   supervisor: {
-    dashboard: () => <SupervisorHome />, students: () => <SupervisorStudents />, progress: () => <SupervisorProgress />,
-    evaluation: () => <EvaluationPage />, meetings: () => <Meetings />, support: () => <Support />, notifications: () => <Notifications />,
+    dashboard: () => <SupervisorHome />,
+    students: () => <SupervisorStudents />,
+    progress: () => <SupervisorProgress />,
+    evaluation: () => <EvaluationPage />,
+    meetings: () => <Meetings />,
+    announcements: () => <Announcements />,
+    support: () => <Support />,
+    notifications: () => <Notifications />,
   },
   coordinator: {
-    dashboard: () => <CoordinatorHome />, students: () => <CoordinatorStudents />, placement: () => <CoordinatorPlacement />,
-    opportunities: () => <CoordinatorOpportunities />, sources: () => <CoordinatorSources />, reports: () => <CoordinatorReports />,
-    meetings: () => <Meetings />, documents: () => <Resources />, settings: () => <CoordinatorSettings />, notifications: () => <Notifications />,
+    dashboard: () => <CoordinatorHome />,
+    students: () => <CoordinatorStudents />,
+    placement: () => <CoordinatorPlacement />,
+    opportunities: () => <CoordinatorOpportunities />,
+    sources: () => <CoordinatorSources />,
+    reports: () => <CoordinatorReports />,
+    meetings: () => <Meetings />,
+    announcements: () => <Announcements />,
+    documents: () => <Resources />,
+    settings: () => <CoordinatorSettings />,
+    notifications: () => <Notifications />,
   },
 }
 
@@ -58,7 +84,9 @@ export function ModulePage() {
   return (
     <Card className="space-y-2 p-8 text-center">
       <p className="font-semibold">Page not found</p>
-      <Link className="text-primary underline dark:text-blue-400" to="dashboard">Back to dashboard</Link>
+      <Link className="text-primary underline dark:text-blue-400" to="dashboard">
+        Back to dashboard
+      </Link>
     </Card>
   )
 }

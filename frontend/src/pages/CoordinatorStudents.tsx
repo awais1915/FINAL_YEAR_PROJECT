@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { GraduationCap, Layers, UploadCloud, UserCheck, Users } from 'lucide-react'
+import { ConfirmDialog } from '@/components/Dialog'
 import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Button } from '@/components/ui/button'
 import { Card, Input } from '@/components/ui/primitives'
@@ -1226,6 +1227,13 @@ function SupervisorAllocationTab({
 
   const [manSupId, setManSupId] = useState('')
   const [manSecId, setManSecId] = useState('')
+  const [pendingManualAssign, setPendingManualAssign] = useState<{
+    supervisor_id: number
+    section_id: number
+    confirm_replace: boolean
+    allow_over_capacity: boolean
+    message: string
+  } | null>(null)
 
   const history = useApi<{
     items: {
@@ -1285,6 +1293,26 @@ function SupervisorAllocationTab({
     }
   }
 
+  async function commitManualSectionAssign(payload: {
+    supervisor_id: number
+    section_id: number
+    confirm_replace: boolean
+    allow_over_capacity: boolean
+  }) {
+    try {
+      const res = await api<{ assigned: number }>('/api/coordinator/allocation/manual/apply', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      flash.ok(`Assigned section to supervisor (${res.assigned} students updated).`)
+      setPendingManualAssign(null)
+      onChanged()
+      history.reload()
+    } catch (er) {
+      flash.fail(er)
+    }
+  }
+
   async function applyManualSectionAssign(e: FormEvent) {
     e.preventDefault()
     if (!manSupId || !manSecId) return
@@ -1302,32 +1330,27 @@ function SupervisorAllocationTab({
         body: JSON.stringify({ supervisor_id: Number(manSupId), section_id: Number(manSecId) }),
       })
 
-      if (pv.will_replace_existing > 0) {
-        const ok = window.confirm(
-          `${pv.will_replace_existing} student(s) in this section already have a supervisor assigned. Replace their current supervisor?`
-        )
-        if (!ok) return
+      const payload = {
+        supervisor_id: Number(manSupId),
+        section_id: Number(manSecId),
+        confirm_replace: pv.will_replace_existing > 0,
+        allow_over_capacity: pv.over_capacity,
       }
 
-      if (pv.over_capacity) {
-        const okCap = window.confirm(
-          `This assignment brings the supervisor's load to ${pv.load_after} (capacity ${pv.capacity}). Override capacity?`
-        )
-        if (!okCap) return
+      if (pv.will_replace_existing > 0 || pv.over_capacity) {
+        const parts: string[] = []
+        if (pv.will_replace_existing > 0) {
+          parts.push(`${pv.will_replace_existing} student(s) in this section already have a supervisor assigned.`)
+        }
+        if (pv.over_capacity) {
+          parts.push(`This assignment brings the supervisor's load to ${pv.load_after} (capacity ${pv.capacity}).`)
+        }
+        parts.push('Proceed with this section assignment?')
+        setPendingManualAssign({ ...payload, message: parts.join(' ') })
+        return
       }
 
-      const res = await api<{ assigned: number }>('/api/coordinator/allocation/manual/apply', {
-        method: 'POST',
-        body: JSON.stringify({
-          supervisor_id: Number(manSupId),
-          section_id: Number(manSecId),
-          confirm_replace: pv.will_replace_existing > 0,
-          allow_over_capacity: pv.over_capacity,
-        }),
-      })
-      flash.ok(`Assigned section to supervisor (${res.assigned} students updated).`)
-      onChanged()
-      history.reload()
+      await commitManualSectionAssign(payload)
     } catch (er) {
       flash.fail(er)
     }
@@ -1531,6 +1554,14 @@ function SupervisorAllocationTab({
           </div>
         )}
       </Card>
+      <ConfirmDialog
+        open={pendingManualAssign !== null}
+        title="Confirm Section Supervisor Assignment"
+        message={pendingManualAssign?.message ?? ''}
+        confirmLabel="Confirm Assignment"
+        onConfirm={() => pendingManualAssign && void commitManualSectionAssign(pendingManualAssign)}
+        onCancel={() => setPendingManualAssign(null)}
+      />
     </div>
   )
 }

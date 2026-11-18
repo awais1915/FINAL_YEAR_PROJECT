@@ -87,11 +87,19 @@ def extract_text(kind: str, content: bytes) -> str:
 
 
 _HEADINGS = {
+    "summary": r"(professional |career )?(summary|objective|profile)|about me",
     "education": r"education|academic (background|qualifications?)|qualifications?",
     "projects": r"(academic |personal |key |final year )?projects?|fyp",
     "experience": r"(work |professional |internship )?experience|internships?|employment( history)?",
     "certifications": r"certifications?|courses|trainings?|licen[sc]es?",
-    "skills": r"(technical |key |core )?skills|technologies|tools",
+    "achievements": r"achievements?|awards?|honors?|accomplishments?|extracurriculars?",
+    "skills": r"(technical |key |core )?skills|technologies|tools|programming languages?",
+}
+_PROGRAMMING_LANGS = {"Python", "Java", "JavaScript", "TypeScript", "C++", "C#", "C", "PHP", "SQL", "HTML", "CSS"}
+_TOOLS_TECH = {
+    "React", "Angular", "Vue", "Node.js", "Django", "Flask", "FastAPI", "Spring Boot", ".NET",
+    "MongoDB", "Git", "Docker", "Kubernetes", "AWS", "Azure", "Linux", "Flutter", "React Native",
+    "Android", "iOS",
 }
 _HEAD_RE = {k: re.compile(rf"^\s*(?:{v})\s*[:\-]?\s*$", re.I) for k, v in _HEADINGS.items()}
 _DEGREE_RE = re.compile(
@@ -136,13 +144,19 @@ def extract_profile(text: str) -> dict:
     text = redact_contacts(text)
     sections = _section_lines(text)
     m = _DEGREE_RE.search("\n".join(sections["education"]) or text[:3000])
+    found_skills = extract_skills(text)
+    skill_names = [s["skill"] for s in found_skills]
     return {
-        "skills": extract_skills(text),
+        "summary": " ".join(sections.get("summary", []))[:600] or None,
+        "skills": found_skills,
+        "languages": [s for s in skill_names if s in _PROGRAMMING_LANGS],
+        "tools": [s for s in skill_names if s in _TOOLS_TECH],
         "education": sections["education"],
         "degree": re.sub(r"\s+", " ", m.group(1)).strip() if m else None,
         "projects": sections["projects"],
         "experience": sections["experience"],
         "certifications": sections["certifications"],
+        "achievements": sections.get("achievements", []),
         "extraction_method": "rule-based-v1",
     }
 
@@ -151,12 +165,42 @@ def merge_confirmed(extracted: dict, edited: dict) -> dict:
     """Student-reviewed data. Only fields the student submits are kept; skills must be strings (<=60 chars)."""
     def lines(key):
         return [str(x).strip()[:300] for x in (edited.get(key) or []) if str(x).strip()][:25]
-    skills, seen = [], set()
-    for s in edited.get("skills") or []:
-        name = str(s).strip()[:60]
-        if name and name.lower() not in seen:
-            seen.add(name.lower())
-            skills.append(name)
+
+    def tags(key):
+        out, seen = [], set()
+        for s in edited.get(key) or []:
+            name = str(s).strip()[:60]
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                out.append(name)
+        return out[:60]
+
+    skills = tags("skills")
+    languages = tags("languages")
+    tools = tags("tools")
+    # Ensure any language/tool is also represented in the master `skills` list for AI matching compatibility
+    seen_skills = {s.lower() for s in skills}
+    for extra in [*languages, *tools]:
+        if extra.lower() not in seen_skills and len(skills) < 60:
+            seen_skills.add(extra.lower())
+            skills.append(extra)
+
     degree = (str(edited.get("degree") or "").strip()[:150]) or None
-    return {"skills": skills[:60], "education": lines("education"), "degree": degree, "projects": lines("projects"),
-            "experience": lines("experience"), "certifications": lines("certifications")}
+    summary = (str(edited.get("summary") or "").strip()[:600]) or None
+    res = {
+        "skills": skills[:60],
+        "education": lines("education"),
+        "degree": degree,
+        "projects": lines("projects"),
+        "experience": lines("experience"),
+        "certifications": lines("certifications"),
+    }
+    if summary is not None or "summary" in edited:
+        res["summary"] = summary
+    if languages or "languages" in edited:
+        res["languages"] = languages
+    if tools or "tools" in edited:
+        res["tools"] = tools
+    if edited.get("achievements") is not None:
+        res["achievements"] = lines("achievements")
+    return res

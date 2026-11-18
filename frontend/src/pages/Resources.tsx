@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { BookOpen } from 'lucide-react'
+import { ConfirmDialog } from '@/components/Dialog'
 import { Button } from '@/components/ui/button'
 import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Card, Input } from '@/components/ui/primitives'
@@ -22,6 +23,7 @@ export function Resources() {
   const [status, setStatus] = useState<UploadStatus>('idle')
   const [progress, setProgress] = useState(0)
   const [errMsg, setErrMsg] = useState<string | null>(null)
+  const [deleteId, setDeleteId] = useState<number | null>(null)
   const isCoord = user?.role === 'coordinator'
 
   async function doUpload() {
@@ -51,9 +53,16 @@ export function Resources() {
     void doUpload()
   }
 
-  async function remove(id: number) {
-    if (!window.confirm('Delete this resource?')) return
-    try { await api(`/api/coordinator/resources/${id}`, { method: 'DELETE' }); reload() } catch (er) { flash.fail(er) }
+  async function confirmRemove() {
+    if (deleteId === null) return
+    try {
+      await api(`/api/coordinator/resources/${deleteId}`, { method: 'DELETE' })
+      flash.ok('Resource deleted.')
+      setDeleteId(null)
+      reload()
+    } catch (er) {
+      flash.fail(er)
+    }
   }
 
   return (
@@ -102,10 +111,19 @@ export function Resources() {
             <p className="text-xs text-slate-500">{r.category} · {r.file_kind.toUpperCase()} · {fmtDate(r.created_at)}{isCoord ? ` · for ${r.audience}` : ''}</p>
             {r.description && <p className="text-slate-600 dark:text-slate-400">{r.description}</p>}
             <div className="flex gap-2 pt-1"><Button size="sm" variant="outline" onClick={() => downloadFile(`/api/resources/${r.id}/download`, `${r.title}.${r.file_kind}`).catch(flash.fail)}>Download</Button>
-              {isCoord && <Button size="sm" variant="outline" onClick={() => remove(r.id)}>Delete</Button>}</div>
+              {isCoord && <Button size="sm" variant="outline" onClick={() => setDeleteId(r.id)}>Delete</Button>}</div>
           </Card>
         ))}
       </div>
+      <ConfirmDialog
+        open={deleteId !== null}
+        title="Delete Resource"
+        message="Are you sure you want to delete this resource document?"
+        confirmLabel="Delete Resource"
+        destructive
+        onConfirm={confirmRemove}
+        onCancel={() => setDeleteId(null)}
+      />
     </div>
   )
 }

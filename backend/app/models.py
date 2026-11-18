@@ -42,6 +42,8 @@ class StudentProfile(Base):
     phone: Mapped[str | None] = mapped_column(String(30))
     # Student-set matching preferences: {"domains": [], "work_modes": [], "locations": []}
     preferences: Mapped[dict | None] = mapped_column(JSONB)
+    photo_stored_name: Mapped[str | None] = mapped_column(String(80))  # profile picture (storage/photos), never the URL
+    personal_email: Mapped[str | None] = mapped_column(String(255))  # optional; the university email stays on users.email
     user: Mapped[User] = relationship(back_populates="student_profile")
 
 
@@ -291,6 +293,7 @@ class CVDocument(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     is_current: Mapped[bool] = mapped_column(Boolean, default=True)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # soft delete: history is kept
 
 
 class CVExtraction(Base):
@@ -384,6 +387,7 @@ class Offer(Base):
     student_decision: Mapped[str] = mapped_column(String(10), default="pending")  # pending | accepted | declined
     review_status: Mapped[str] = mapped_column(String(10), default="pending")  # pending | verified | rejected
     review_note: Mapped[str | None] = mapped_column(String(500))
+    decision_deadline: Mapped[date | None] = mapped_column(Date)  # optional date by which the student must respond
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -510,7 +514,68 @@ class Announcement(Base):
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text)
     audience: Mapped[str] = mapped_column(String(12), default="all")  # all | students | supervisors
+    # academic | assignment | weekly_submission | meeting | internship | general
+    category: Mapped[str] = mapped_column(String(30), default="general", server_default="general")
+    priority: Mapped[str] = mapped_column(String(10), default="normal", server_default="normal")  # normal | important
+    # Supervisor announcements reach only their assigned students (optionally one section). NULL = all of them.
+    section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id", ondelete="SET NULL"))
+    attachment_stored_name: Mapped[str | None] = mapped_column(String(80))
+    attachment_original_name: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AnnouncementRead(Base):
+    __tablename__ = "announcement_reads"
+
+    announcement_id: Mapped[int] = mapped_column(ForeignKey("announcements.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SubmissionTask(Base):
+    """A reporting task created ONCE by a supervisor. Audience is computed live: the supervisor's currently assigned
+    students (optionally only one section). No per-student rows are created until a student submits."""
+
+    __tablename__ = "submission_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    supervisor_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(30), default="weekly_log")  # weekly_log | progress_report | final_report | other
+    allowed_types: Mapped[list] = mapped_column(JSONB)
+    max_mb: Mapped[int] = mapped_column(Integer, default=10)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # UTC; enforced by the backend
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open | closed (manual close; never deleted)
+    student_extensions: Mapped[dict] = mapped_column(JSONB, default=dict)  # {"<student_id>": "<iso until>"}
+    attachment_stored_name: Mapped[str | None] = mapped_column(String(80))
+    attachment_original_name: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class TaskSubmission(Base):
+    """One uploaded file for a task. Re-submissions add a new version; earlier versions are kept (is_current=False)."""
+
+    __tablename__ = "task_submissions"
+    __table_args__ = (Index("uq_task_submission_current", "task_id", "student_id", unique=True, postgresql_where=text("is_current")),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("submission_tasks.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("student_profiles.user_id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True)
+    stored_name: Mapped[str] = mapped_column(String(80), unique=True)
+    original_name: Mapped[str] = mapped_column(String(200))
+    file_kind: Mapped[str] = mapped_column(String(10))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    comment: Mapped[str | None] = mapped_column(String(1000))
+    status: Mapped[str] = mapped_column(String(20), default="submitted")  # submitted | late | reviewed | needs_revision
+    feedback: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Resource(Base):

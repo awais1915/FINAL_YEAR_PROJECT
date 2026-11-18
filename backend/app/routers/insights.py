@@ -14,7 +14,7 @@ from app.db import get_db
 from app.deps import require_roles
 from app.domain.analytics import histogram, placement_state, placement_summary
 from app.models import (ActivityLog, Application, IssueReport, Meeting, Notification, Offer, Opportunity, Placement, ProgressReport,
-                        Registration, Role, StudentProfile, SupervisorAssignment, SupervisorProfile, User)
+                        Registration, Role, StudentProfile, SupervisorAssignment, SupervisorProfile, TaskSubmission, User)
 from app.routers.supervision import LIVE_PLACEMENT, _result, meeting_compliance
 
 router = APIRouter(prefix="/api", tags=["insights"])
@@ -113,11 +113,26 @@ def student_summary(user: User = Depends(student_only), db: Session = Depends(ge
     nxt = db.scalar(select(Meeting).where(Meeting.student_id == user.id, Meeting.status == "scheduled", Meeting.scheduled_at >= datetime.now(timezone.utc))
                     .order_by(Meeting.scheduled_at).limit(1))
     submitted_logs = db.scalar(select(func.count()).select_from(ActivityLog).where(ActivityLog.student_id == user.id, ActivityLog.status.in_(["submitted", "reviewed"]))) or 0
-    return {"name": user.full_name, "placement_state": placement_state(pl.status if pl else None), "applications": apps,
-            "pending_offers": db.scalar(select(func.count()).select_from(Offer).where(Offer.student_id == user.id, Offer.student_decision == "pending", Offer.review_status != "rejected")) or 0,
-            "next_meeting": None if nxt is None else {"id": nxt.id, "title": nxt.title, "scheduled_at": nxt.scheduled_at, "link": nxt.link},
-            "logs_submitted": submitted_logs, "logs_open": pl is not None and pl.status in LIVE_PLACEMENT,
-            "unread_notifications": db.scalar(select(func.count()).select_from(Notification).where(Notification.user_id == user.id, Notification.read_at.is_(None))) or 0}
+    meetings_total = db.scalar(select(func.count()).select_from(Meeting).where(Meeting.student_id == user.id, Meeting.status != "cancelled")) or 0
+    offers_total = db.scalar(select(func.count()).select_from(Offer).where(Offer.student_id == user.id)) or 0
+    tasks_sub = db.scalar(select(func.count()).select_from(TaskSubmission).where(TaskSubmission.student_id == user.id, TaskSubmission.is_current.is_(True))) or 0
+    logs_rows = db.scalars(select(ActivityLog).where(ActivityLog.student_id == user.id).order_by(ActivityLog.week_no)).all()
+    recent = db.scalars(select(Notification).where(Notification.user_id == user.id).order_by(Notification.id.desc()).limit(6)).all()
+    return {
+        "name": user.full_name,
+        "placement_state": placement_state(pl.status if pl else None),
+        "applications": apps,
+        "pending_offers": db.scalar(select(func.count()).select_from(Offer).where(Offer.student_id == user.id, Offer.student_decision == "pending", Offer.review_status != "rejected")) or 0,
+        "offers_total": offers_total,
+        "meetings_count": meetings_total,
+        "tasks_submitted": tasks_sub,
+        "next_meeting": None if nxt is None else {"id": nxt.id, "title": nxt.title, "scheduled_at": nxt.scheduled_at, "link": nxt.link},
+        "logs_submitted": submitted_logs,
+        "logs_open": pl is not None and pl.status in LIVE_PLACEMENT,
+        "unread_notifications": db.scalar(select(func.count()).select_from(Notification).where(Notification.user_id == user.id, Notification.read_at.is_(None))) or 0,
+        "weekly_hours": [{"label": f"W{l.week_no}", "value": l.hours or 0, "status": l.status} for l in logs_rows],
+        "recent_activity": [{"id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "created_at": n.created_at} for n in recent],
+    }
 
 
 # ============================ CSV export ============================

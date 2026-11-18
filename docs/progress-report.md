@@ -33,3 +33,22 @@
   - Verified `alembic upgrade head -> downgrade 0008 -> upgrade head` on PostgreSQL 18.6.
   - Verified `npm run lint` (`oxlint`, 0 errors) and `npm run build` (`tsc -b && vite build`, 0 errors).
   - Executed full pytest suite against dedicated `internship_test` PostgreSQL database.
+
+## Session 4 (2026-11-18) — Portal UI/UX Redesign & Module Enhancement (Parts A–H Complete)
+- **Part A (Global UI/UX Redesign):**
+  - Updated branding to **"Internship Placement"** across the portal while keeping the blue (`bg-navy`) sidebar and role-based navigation.
+  - Redesigned `StudentHome.tsx`, `SupervisorHome.tsx`, `CoordinatorHome.tsx`, and `StudentOpportunities.tsx` with clean university portal aesthetics, semantic status badges (`format.ts`), and responsive SVG `LineChart`, `DonutChart`, `BarChart`, and `HBars` (`charts.tsx`) driven by live database counts.
+- **Part B (Separate Applications & Offers + Enhanced Profile & CV):**
+  - Separated `StudentApplications.tsx` (search, status filter, view timeline modal, edit cover note, withdraw with confirmation modal) and `StudentOffers.tsx` (received offers, deadlines, details modal, download offer letter, accept/reject with confirmation modal).
+  - Enhanced `ProfileCV.tsx` and `routers/profile.py` with profile photo upload/preview/replace/delete (`POST/DELETE /api/student/profile/photo`, `GET /api/students/{id}/photo`), personal email (`personal_email`), CV soft-delete (`DELETE /api/student/cv/{id}`) preserving version numbers, and 10-section editable extraction review (`summary`, `degree`, `education`, `skills`, `languages`, `tools`, `projects`, `experience`, `certifications`, `achievements`).
+- **Part C (Unified Weekly Logs & Progress Reports + Supervisor Submission Tasks):**
+  - Added Alembic migration `0010_portal_redesign_tasks_announcements.py` (`submission_tasks`, `task_submissions`, `announcement_reads`, `student_profiles.photo_stored_name/personal_email`, `cv_documents.deleted_at`, `offers.decision_deadline`, `announcements.category/priority/section_id/attachment_*`).
+  - Created `routers/tasks.py` and updated `StudentLogs.tsx` and `SupervisorProgress.tsx` with supervisor task creation (`POST /api/tasks`), automatic student visibility (`GET /api/student/tasks`), file submission with version history (`POST /api/student/tasks/{id}/submit`), supervisor monitoring table (`GET /api/tasks/{id}`), Student Status & Internship Dossier modal (`GET /api/students/{id}/dossier`), deadline extension/reactivation (`PATCH /api/tasks/{id}`), and per-student reopening (`POST /api/tasks/{id}/reopen-student`).
+- **Part D & E (Separate Meetings & Announcements + Notifications Management):**
+  - Separated `Meetings.tsx` and `Announcements.tsx` into distinct sidebar modules across all roles.
+  - Added clickable Teams/Zoom-inspired **Meeting Room UI Prototype** in `Meetings.tsx` (all 20 interactive controls, clearly labeled as a future-ready WebRTC/LiveKit UI prototype).
+  - Enhanced `Announcements.tsx` with supervisor/coordinator publishing, section scoping, categories, priorities, attachment upload/download, and student mark-as-read.
+  - Enhanced `Notifications.tsx` with category filters (`Academic Updates`, `Unread`, `Applications & Placement`), mark-read, individual clear (`DELETE /api/notifications/{id}`), and Clear All with confirmation (`DELETE /api/notifications`).
+- **Part F & H (In-App Modals/Dialogs & Verification):**
+  - Replaced all browser-native `window.confirm` and `window.prompt` calls with `<ConfirmDialog />`, `<PromptDialog />`, and `<Modal />` (`components/Dialog.tsx`).
+  - Added `tests/test_portal_redesign.py` and verified full backend suite (`231 passed`) and frontend build (`oxlint` 0 errors, `tsc -b && vite build` 0 errors).

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Briefcase, Download, Plus, Upload } from 'lucide-react'
+import { ConfirmDialog } from '@/components/Dialog'
 import { Button } from '@/components/ui/button'
 import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Badge, Card, Input } from '@/components/ui/primitives'
@@ -34,6 +35,7 @@ export function CoordinatorOpportunities() {
   const [page, setPage] = useState(1)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [showForm, setShowForm] = useState(false)
+  const [confirmState, setConfirmState] = useState<{ opp: Opportunity; to: string; message: string } | null>(null)
   const params = new URLSearchParams({ page: String(page), size: '10' })
   if (status) params.set('status', status)
   if (q.trim()) params.set('q', q.trim())
@@ -43,13 +45,21 @@ export function CoordinatorOpportunities() {
 
   const fail = (e: unknown) => setMsg({ ok: false, text: e instanceof ApiError ? e.message : 'Request failed' })
 
-  async function changeStatus(o: Opportunity, to: string, confirm?: string) {
-    if (confirm && !window.confirm(confirm)) return
+  async function applyStatus(o: Opportunity, to: string) {
     try {
       await api(`/api/coordinator/opportunities/${o.id}/status`, { method: 'POST', body: JSON.stringify({ status: to }) })
       setMsg({ ok: true, text: `"${o.title}" is now ${to.replace('_', ' ')}.` })
+      setConfirmState(null)
       list.reload()
     } catch (e) { fail(e) }
+  }
+
+  function changeStatus(o: Opportunity, to: string, confirm?: string) {
+    if (confirm) {
+      setConfirmState({ opp: o, to, message: confirm })
+      return
+    }
+    void applyStatus(o, to)
   }
 
   return (
@@ -110,6 +120,15 @@ export function CoordinatorOpportunities() {
           </div>
         </>
       )}
+      <ConfirmDialog
+        open={confirmState !== null}
+        title="Confirm Opportunity Status Change"
+        message={confirmState?.message ?? ''}
+        confirmLabel="Confirm"
+        destructive={confirmState?.to === 'rejected'}
+        onConfirm={() => confirmState && void applyStatus(confirmState.opp, confirmState.to)}
+        onCancel={() => setConfirmState(null)}
+      />
     </div>
   )
 }

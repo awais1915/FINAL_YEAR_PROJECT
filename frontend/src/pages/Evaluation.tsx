@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { FileText } from 'lucide-react'
+import { ConfirmDialog } from '@/components/Dialog'
 import { Button } from '@/components/ui/button'
 import { Card, Input } from '@/components/ui/primitives'
 import { ErrorBox, LoadingRows } from '@/components/States'
@@ -37,13 +38,20 @@ function ScoreRow({ id, comp, weight, value, canEdit, flash, onSaved }: { id: nu
 export function EvaluationPanel({ id, flash }: { id: number; flash: FlashState }) {
   const { user } = useAuth()
   const { data, error, loading, reload } = useApi<Result>(`/api/students/${id}/evaluation`)
+  const [confirmFinal, setConfirmFinal] = useState(false)
   if (loading && !data) return <LoadingRows rows={1} />
   if (error || !data) return <ErrorBox message={error ?? 'Unavailable'} onRetry={reload} />
   // Only the assigned supervisor/examiner may enter or finalise marks; the Coordinator is read-only (enforced by the API too).
   const isExaminer = user?.role === 'supervisor'
   async function finalize() {
-    if (!window.confirm('Finalise this result? Marks become visible to the student and can no longer be edited.')) return
-    try { await api(`/api/students/${id}/evaluation/finalize`, { method: 'POST' }); flash.ok('Result finalised.'); reload() } catch (e) { flash.fail(e) }
+    try {
+      await api(`/api/students/${id}/evaluation/finalize`, { method: 'POST' })
+      flash.ok('Result finalised.')
+      setConfirmFinal(false)
+      reload()
+    } catch (e) {
+      flash.fail(e)
+    }
   }
   return (
     <Card className="space-y-3 p-4 text-sm">
@@ -53,9 +61,17 @@ export function EvaluationPanel({ id, flash }: { id: number; flash: FlashState }
       </div>
       <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="text-xs text-slate-500"><th>Component</th><th>Obtained</th><th>Maximum</th><th>Comments</th><th /></tr></thead>
         <tbody>{Object.entries(data.weights).map(([k, w]) => <ScoreRow key={`${id}-${k}-${data.components[k]?.obtained ?? 'x'}`} id={id} comp={k} weight={w} value={data.components[k]} canEdit={isExaminer && !data.published} flash={flash} onSaved={reload} />)}</tbody></table></div>
-      {isExaminer && <Button size="sm" disabled={!data.complete || data.published} onClick={finalize}>{data.published ? 'Finalised' : 'Finalise result'}</Button>}
+      {isExaminer && <Button size="sm" disabled={!data.complete || data.published} onClick={() => setConfirmFinal(true)}>{data.published ? 'Finalised' : 'Finalise result'}</Button>}
       {!isExaminer && <p className="text-xs text-slate-500">View only. Marks are entered and finalised by the assigned supervisor.</p>}
       <p className="text-xs text-slate-500">Weights and the pass mark come from system configuration. A missing component is never counted as zero.</p>
+      <ConfirmDialog
+        open={confirmFinal}
+        title="Finalise Student Evaluation"
+        message="Finalise this result? Once finalised, marks become visible to the student and can no longer be edited."
+        confirmLabel="Finalise Result"
+        onConfirm={finalize}
+        onCancel={() => setConfirmFinal(false)}
+      />
     </Card>
   )
 }

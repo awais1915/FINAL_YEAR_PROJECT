@@ -8,18 +8,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.access import notify, safe_file, store_dir
+from app.access import active_registration, assigned_student_ids, notify, safe_file, store_dir, supervisor_of
 from app.audit import audit
 from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.domain import files as filelib
 from app.domain.grading import validate_weights
-from app.models import (AcademicSession, Announcement, AuditLog, Notification, Registration, Resource, Role,
-                        SupervisorProfile, SystemConfig, User)
+from app.models import (AcademicSession, Announcement, AnnouncementRead, AuditLog, Notification, Registration, Resource,
+                        Role, Section, SupervisorAssignment, SupervisorProfile, SystemConfig, User)
 
 router = APIRouter(prefix="/api", tags=["platform"])
 coord = require_roles(Role.coordinator)
+staff = require_roles(Role.supervisor, Role.coordinator)
 RESOURCE_TYPES = {"pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg"}
+ANNOUNCE_CATEGORIES = {"academic", "assignment", "weekly_submission", "meeting", "internship", "general"}
 
 
 # ============================ Notifications ============================
@@ -50,42 +52,233 @@ def read_one(nid: int, user: User = Depends(get_current_user), db: Session = Dep
     return {"ok": True}
 
 
+@router.delete("/notifications/{nid}")
+def delete_notification(nid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Clears an individual notification from the user's inbox without affecting the underlying entity."""
+    n = db.get(Notification, nid)
+    if n is None or n.user_id != user.id:
+        raise HTTPException(404, "Notification not found")
+    db.delete(n)
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/notifications")
+def clear_all_notifications(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Clears all notifications for the current user."""
+    rows = db.scalars(select(Notification).where(Notification.user_id == user.id)).all()
+    for r in rows:
+        db.delete(r)
+    db.commit()
+    return {"ok": True, "deleted": len(rows)}
+
+
 # ============================ Announcements ============================
 class AnnouncementIn(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=3, max_length=5000)
     audience: str = Field("all", pattern="^(all|students|supervisors)$")
+    category: str = Field("general", pattern="^(academic|assignment|weekly_submission|meeting|internship|general)$")
+    priority: str = Field("normal", pattern="^(normal|important)$")
+    section_id: int | None = None
 
 
 def _audience_for(role: Role) -> list[str]:
     return ["all", "students"] if role is Role.student else ["all", "supervisors"] if role is Role.supervisor else ["all", "students", "supervisors"]
 
 
+def _student_can_see_announcement(db: Session, student_id: int, a: Announcement, author_role: Role | None) -> bool:
+    if a.audience not in ("all", "students"):
+        return False
+    if author_role is Role.coordinator or author_role is None:
+        if a.section_id is not None:
+            reg = active_registration(db, student_id)
+            return bool(reg and reg.section_id == a.section_id)
+        return True
+    # Supervisor announcement: only visible to students assigned to that supervisor (and in section_id if set)
+    sup_id = supervisor_of(db, student_id)
+    if sup_id != a.author_id:
+        return False
+    if a.section_id is not None:
+        reg = active_registration(db, student_id)
+        return bool(reg and reg.section_id == a.section_id)
+    return True
+
+
 @router.get("/announcements")
-def announcements(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.scalars(select(Announcement).where(Announcement.audience.in_(_audience_for(user.role))).order_by(Announcement.id.desc()).limit(50))
-    return {"items": [{"id": a.id, "title": a.title, "body": a.body, "audience": a.audience, "created_at": a.created_at} for a in rows]}
+def announcements(category: str | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    stmt = select(Announcement).order_by(Announcement.id.desc()).limit(100)
+    if category:
+        stmt = stmt.where(Announcement.category == category)
+    all_rows = db.scalars(stmt).all()
+    author_ids = {a.author_id for a in all_rows if a.author_id} or {-1}
+    authors = {u.id: u for u in db.scalars(select(User).where(User.id.in_(author_ids)))}
+    sec_ids = {a.section_id for a in all_rows if a.section_id} or {-1}
+    sections = {s.id: s.name for s in db.scalars(select(Section).where(Section.id.in_(sec_ids)))}
+    read_ids = set(db.scalars(select(AnnouncementRead.announcement_id).where(AnnouncementRead.user_id == user.id)))
+
+    visible: list[Announcement] = []
+    for a in all_rows:
+        au = authors.get(a.author_id)
+        if user.role is Role.coordinator:
+            visible.append(a)
+        elif user.role is Role.supervisor:
+            if a.author_id == user.id or (a.audience in ("all", "supervisors") and (au is None or au.role is Role.coordinator)):
+                visible.append(a)
+        else:
+            if _student_can_see_announcement(db, user.id, a, au.role if au else None):
+                visible.append(a)
+
+    return {
+        "items": [
+            {
+                "id": a.id,
+                "title": a.title,
+                "body": a.body,
+                "audience": a.audience,
+                "category": a.category,
+                "priority": a.priority,
+                "section_id": a.section_id,
+                "section_name": sections.get(a.section_id),
+                "author_id": a.author_id,
+                "author_name": authors[a.author_id].full_name if a.author_id in authors else "Coordinator",
+                "author_role": authors[a.author_id].role.value if a.author_id in authors else "coordinator",
+                "has_attachment": bool(a.attachment_stored_name),
+                "attachment_name": a.attachment_original_name,
+                "read": a.id in read_ids,
+                "created_at": a.created_at,
+            }
+            for a in visible
+        ]
+    }
+
+
+def _target_Recipients(db: Session, user: User, audience: str, section_id: int | None) -> list[int]:
+    if user.role is Role.supervisor:
+        ids = assigned_student_ids(db, user.id)
+        if section_id is not None and ids:
+            ids = list(db.scalars(select(Registration.student_id).where(
+                Registration.student_id.in_(ids), Registration.section_id == section_id
+            )))
+        return ids
+    roles = {"all": [Role.student, Role.supervisor], "students": [Role.student], "supervisors": [Role.supervisor]}[audience]
+    if section_id is not None and Role.student in roles:
+        return list(db.scalars(select(Registration.student_id).where(Registration.section_id == section_id)))
+    return list(db.scalars(select(User.id).where(User.role.in_(roles), User.is_active.is_(True))))
 
 
 @router.post("/coordinator/announcements", status_code=201)
 def post_announcement(data: AnnouncementIn, user: User = Depends(coord), db: Session = Depends(get_db)):
-    a = Announcement(author_id=user.id, title=data.title, body=data.body, audience=data.audience)
+    a = Announcement(author_id=user.id, title=data.title, body=data.body, audience=data.audience,
+                     category=data.category, priority=data.priority, section_id=data.section_id)
     db.add(a)
-    roles = {"all": [Role.student, Role.supervisor], "students": [Role.student], "supervisors": [Role.supervisor]}[data.audience]
-    notify(db, db.scalars(select(User.id).where(User.role.in_(roles), User.is_active.is_(True))).all(), "announcement", data.title, data.body[:200])
-    audit(db, user, "announcement.create", "announcement", None, {"audience": data.audience})
+    db.flush()
+    kind = "academic" if data.category in ("academic", "assignment", "weekly_submission") else "announcement"
+    notify(db, _target_Recipients(db, user, data.audience, data.section_id), kind, data.title, data.body[:200])
+    audit(db, user, "announcement.create", "announcement", a.id, {"audience": data.audience, "category": data.category})
     db.commit()
     return {"id": a.id}
 
 
-@router.delete("/coordinator/announcements/{aid}")
-def delete_announcement(aid: int, user: User = Depends(coord), db: Session = Depends(get_db)):
+@router.post("/announcements", status_code=201)
+def create_staff_announcement(
+    title: str = Form(..., min_length=3, max_length=200),
+    body: str = Form(..., min_length=3, max_length=5000),
+    audience: str = Form("students", pattern="^(all|students|supervisors)$"),
+    category: str = Form("general", pattern="^(academic|assignment|weekly_submission|meeting|internship|general)$"),
+    priority: str = Form("normal", pattern="^(normal|important)$"),
+    section_id: int | None = Form(None),
+    file: UploadFile | None = File(None),
+    user: User = Depends(staff),
+    db: Session = Depends(get_db),
+):
+    if user.role is Role.supervisor:
+        audience = "students"
+        if section_id is not None:
+            # Verify supervisor actually has students in this section
+            cnt = db.scalar(
+                select(func.count())
+                .select_from(Registration)
+                .join(SupervisorAssignment, (SupervisorAssignment.registration_id == Registration.id) & SupervisorAssignment.ended_at.is_(None))
+                .where(SupervisorAssignment.supervisor_id == user.id, Registration.section_id == section_id)
+            ) or 0
+            if cnt == 0:
+                raise HTTPException(403, "You do not have assigned students in this section.")
+
+    stored_name = orig_name = None
+    if file is not None and file.filename:
+        content = file.file.read(10 * 1024 * 1024 + 1)
+        try:
+            ext = filelib.validate_document(file.filename, content, filelib.TASK_TYPES, 10 * 1024 * 1024)
+        except filelib.FileError as e:
+            raise HTTPException(422, str(e))
+        stored_name = f"{uuid.uuid4().hex}.{ext}"
+        orig_name = file.filename[:200]
+        (store_dir("announcements") / stored_name).write_bytes(content)
+
+    a = Announcement(
+        author_id=user.id,
+        title=title.strip(),
+        body=body.strip(),
+        audience=audience,
+        category=category,
+        priority=priority,
+        section_id=section_id,
+        attachment_stored_name=stored_name,
+        attachment_original_name=orig_name,
+    )
+    db.add(a)
+    db.flush()
+    kind = "academic" if category in ("academic", "assignment", "weekly_submission") else "announcement"
+    notify(db, _target_Recipients(db, user, audience, section_id), kind, a.title, a.body[:200])
+    audit(db, user, "announcement.create", "announcement", a.id, {"category": category, "priority": priority, "section_id": section_id})
+    db.commit()
+    return {"id": a.id}
+
+
+@router.post("/announcements/{aid}/read")
+def mark_announcement_read(aid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     a = db.get(Announcement, aid)
     if a is None:
         raise HTTPException(404, "Announcement not found")
+    existing = db.scalar(select(AnnouncementRead).where(AnnouncementRead.announcement_id == aid, AnnouncementRead.user_id == user.id))
+    if existing is None:
+        db.add(AnnouncementRead(announcement_id=aid, user_id=user.id))
+        db.commit()
+    return {"ok": True}
+
+
+@router.get("/announcements/{aid}/attachment")
+def download_announcement_attachment(aid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    a = db.get(Announcement, aid)
+    if a is None or not a.attachment_stored_name:
+        raise HTTPException(404, "Attachment not found")
+    au = db.get(User, a.author_id) if a.author_id else None
+    if user.role is Role.student and not _student_can_see_announcement(db, user.id, a, au.role if au else None):
+        raise HTTPException(404, "Attachment not found")
+    path = safe_file("announcements", a.attachment_stored_name)
+    ext = path.suffix.lstrip(".")
+    return FileResponse(path, media_type=filelib.MEDIA.get(ext, "application/octet-stream"),
+                        headers={"Content-Disposition": f'attachment; filename="announcement-{a.id}.{ext}"'})
+
+
+@router.delete("/coordinator/announcements/{aid}")
+@router.delete("/announcements/{aid}")
+def delete_announcement(aid: int, user: User = Depends(staff), db: Session = Depends(get_db)):
+    a = db.get(Announcement, aid)
+    if a is None:
+        raise HTTPException(404, "Announcement not found")
+    if user.role is Role.supervisor and a.author_id != user.id:
+        raise HTTPException(403, "You can only delete your own announcements.")
+    stored = a.attachment_stored_name
     db.delete(a)
     audit(db, user, "announcement.delete", "announcement", aid)
     db.commit()
+    if stored:
+        try:
+            safe_file("announcements", stored).unlink(missing_ok=True)
+        except HTTPException:
+            pass
     return {"ok": True}
 
 

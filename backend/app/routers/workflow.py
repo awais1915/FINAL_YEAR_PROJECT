@@ -39,14 +39,18 @@ def _set_reg_status(db: Session, student_id: int, placement_status: str) -> None
 
 def _app_out(a: Application, o: Opportunity, org: Organisation, actor: Actor, history: list | None = None) -> dict:
     return {"id": a.id, "status": a.status, "created_at": a.created_at, "updated_at": a.updated_at, "note": a.note,
-            "opportunity": {"id": o.id, "title": o.title, "organisation": org.name},
+            "opportunity": {"id": o.id, "title": o.title, "organisation": org.name, "domain": o.domain,
+                            "work_mode": o.work_mode, "location": o.location,
+                            "application_deadline": o.application_deadline.isoformat() if o.application_deadline else None},
             "next_actions": [s.value for s in allowed_next(A(a.status), actor)],
             "history": history or []}
 
 
 def _offer_out(o: Offer, placement: Placement | None = None) -> dict:
     return {"id": o.id, "source": o.source, "organisation_name": o.organisation_name, "role_title": o.role_title,
-            "work_mode": o.work_mode, "start_date": o.start_date, "end_date": o.end_date, "has_letter": bool(o.letter_stored_name),
+            "work_mode": o.work_mode, "start_date": o.start_date, "end_date": o.end_date,
+            "decision_deadline": o.decision_deadline,
+            "has_letter": bool(o.letter_stored_name),
             "student_decision": o.student_decision, "review_status": o.review_status, "review_note": o.review_note,
             "placement_status": placement.status if placement else None, "created_at": o.created_at}
 
@@ -102,6 +106,23 @@ def my_applications(user: User = Depends(student_only), db: Session = Depends(ge
                         .join(Opportunity, Opportunity.id == ExternalApplicationClaim.opportunity_id)
                         .where(ExternalApplicationClaim.student_id == user.id)).all()
     return {"items": out, "external_claims": [{"opportunity_id": i, "title": t, "label": "Student-reported, not verified"} for i, t in claims]}
+
+
+class AppNoteIn(BaseModel):
+    note: str | None = Field(None, max_length=1000)
+
+
+@router.patch("/student/applications/{app_id}")
+def update_application_note(app_id: int, data: AppNoteIn, user: User = Depends(student_only), db: Session = Depends(get_db)):
+    a = db.get(Application, app_id)
+    if a is None or a.student_id != user.id:
+        raise HTTPException(404, "Application not found")
+    if a.status != "submitted":
+        raise HTTPException(409, "Only newly submitted applications can be edited.")
+    a.note = (data.note or "").strip() or None
+    audit(db, user, "application.update", "application", a.id)
+    db.commit()
+    return {"ok": True, "note": a.note}
 
 
 @router.post("/student/applications/{app_id}/withdraw")
@@ -269,6 +290,7 @@ class AppStatusIn(BaseModel):
     role_title: str | None = Field(None, max_length=200)
     start_date: date | None = None
     end_date: date | None = None
+    decision_deadline: date | None = None
 
 
 @router.post("/coordinator/applications/{app_id}/status")
@@ -287,7 +309,8 @@ def set_application_status(app_id: int, data: AppStatusIn, user: User = Depends(
         if data.end_date and data.start_date and data.end_date < data.start_date:
             raise HTTPException(422, "End date cannot be before the start date.")
         db.add(Offer(student_id=a.student_id, application_id=a.id, source="application", organisation_name=org.name,
-                     role_title=data.role_title or opp.title, work_mode=opp.work_mode, start_date=data.start_date, end_date=data.end_date))
+                     role_title=data.role_title or opp.title, work_mode=opp.work_mode, start_date=data.start_date,
+                     end_date=data.end_date, decision_deadline=data.decision_deadline))
     prev, a.status = a.status, target.value
     _hist(db, a, prev, target.value, user, data.note)
     notify(db, [a.student_id], "application", "Application update", f"Your application for {opp.title} is now: {target.value.replace('_', ' ')}.")

@@ -91,9 +91,12 @@ class TestData:
             q("UPDATE audit_logs SET actor_id = NULL WHERE actor_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM section_moves WHERE registration_id = ANY(:r) OR actor_id = ANY(:ids)", r=list(regs), ids=list(ids))
             q("DELETE FROM supervisor_assignments WHERE registration_id = ANY(:r) OR supervisor_id = ANY(:ids)", r=list(regs), ids=list(ids))
-            for tbl in ("chat_messages", "notifications"):
+            for tbl in ("chat_messages", "notifications", "announcement_reads"):
                 q(f"DELETE FROM {tbl} WHERE user_id = ANY(:ids)", ids=list(ids))
-            for tbl in ("evaluations", "activity_logs", "progress_reports", "meetings"):
+            q("DELETE FROM announcements WHERE author_id = ANY(:ids)", ids=list(ids))
+            q("DELETE FROM task_submissions WHERE student_id = ANY(:ids) OR reviewed_by = ANY(:ids)", ids=list(ids))
+            q("DELETE FROM submission_tasks WHERE supervisor_id = ANY(:ids)", ids=list(ids))
+            for tbl in ("evaluations", "activity_logs", "progress_reports", "meetings", "cv_documents"):
                 q(f"DELETE FROM {tbl} WHERE student_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM registrations WHERE student_id = ANY(:ids)", ids=list(ids))
             if self.section_ids:

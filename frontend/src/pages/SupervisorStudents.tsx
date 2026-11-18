@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Users } from 'lucide-react'
+import { Eye, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, Input } from '@/components/ui/primitives'
 import { EmptyState, ErrorBox, LoadingRows } from '@/components/States'
@@ -9,6 +9,7 @@ import { useFlash } from '@/lib/useFlash'
 import { label } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
 import { useStudents } from '@/lib/useStudents'
+import { StudentDossierModal } from '@/pages/SupervisorProgress'
 
 interface Progress {
   student: { id: number; name: string; reg_no: string; semester: number | null }
@@ -39,9 +40,12 @@ export function StudentDetail({ id }: { id: number }) {
 export function SupervisorStudents() {
   const { students, error, loading, reload } = useStudents('supervisor')
   const [open, setOpen] = useState<number | null>(null)
+  const [dossierId, setDossierId] = useState<number | null>(null)
+  const flash = useFlash()
   return (
     <div className="space-y-6">
       <PageHeader icon={<Users className="text-primary dark:text-blue-400" size={24} />} title="Assigned Students" hint="You can see only students assigned to you." />
+      <Flash flash={flash} />
       {loading && <LoadingRows />}
       {error && <ErrorBox message={error} onRetry={reload} />}
       {!loading && !error && students.length === 0 && <EmptyState title="No students assigned yet" hint="The Internship Coordinator assigns students to supervisors." />}
@@ -49,10 +53,14 @@ export function SupervisorStudents() {
         <div key={s.student_id} className="space-y-2">
           <Card className="flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
             <div><p className="font-semibold">{s.name}</p><p className="text-xs text-slate-500">{s.reg_no} · semester {s.semester ?? '—'} · stage: {label(s.stage)}</p></div>
-            <Button size="sm" variant="outline" onClick={() => setOpen(open === s.student_id ? null : s.student_id)} aria-expanded={open === s.student_id}>{open === s.student_id ? 'Hide progress' : 'View progress'}</Button>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setDossierId(s.student_id)} className="gap-1"><Eye size={14} /> View Status &amp; CV</Button>
+              <Button size="sm" variant="outline" onClick={() => setOpen(open === s.student_id ? null : s.student_id)} aria-expanded={open === s.student_id}>{open === s.student_id ? 'Hide progress' : 'View progress'}</Button>
+            </div>
           </Card>
           {open === s.student_id && <StudentDetail id={s.student_id} />}
         </div>))}</div>
+      <StudentDossierModal studentId={dossierId} flash={flash} onClose={() => setDossierId(null)} />
     </div>
   )
 }

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 MIN_INTERVAL_HOURS = 1
-KEEP_TYPES = {"internship", "graduate", "entry_level"}  # experienced/unknown listings are filtered out by default
+KEEP_TYPES = {"internship"}  # strict internship-only policy: graduate / entry-level / experienced / unknown are never kept
 
 
 def due(src, now: datetime) -> bool:

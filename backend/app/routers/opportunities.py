@@ -10,8 +10,10 @@ from app.audit import audit
 from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.domain import opportunities as dom
+from app.domain import internship_policy as pol
 from app.domain.lifecycle import Actor
 from app.models import Opportunity, Organisation, Role, User
+from app.services.visibility import location_rank, student_visible_clause
 
 router = APIRouter(prefix="/api", tags=["opportunities"])
 coord = require_roles(Role.coordinator)
@@ -26,7 +28,9 @@ def _opp_out(o: Opportunity, org: Organisation) -> dict:
         "application_deadline": o.application_deadline.isoformat() if o.application_deadline else None,
         "application_method": o.application_method, "application_url": o.application_url, "status": o.status,
         "source_name": o.source_name, "last_verified_at": o.last_verified_at, "opportunity_type": o.opportunity_type,
-        "classification": o.classification,
+        "classification": o.classification, "duration_status": o.duration_status, "duration_basis": o.duration_basis,
+        "duration_source": o.duration_source, "eligibility_status": o.eligibility_status, "eligibility_note": o.eligibility_note,
+        "needs_duration_verification": o.duration_status != pol.VERIFIED, "source_url": o.application_url,
         "organisation": {"id": org.id, "name": org.name, "city": org.city, "industry": org.industry,
                          "website_url": org.website_url, "verified": org.verification_status == "verified"},
     }
@@ -38,7 +42,7 @@ def _page(db: Session, stmt, page: int, size: int) -> dict:
     return {"total": total, "page": page, "size": size, "items": [_opp_out(o, org) for o, org in rows]}
 
 
-def _filters(stmt, q, work_mode, domain):
+def _filters(stmt, q, work_mode, domain, city=None):
     if q:
         like = f"%{q.strip()[:80]}%"
         stmt = stmt.where(or_(Opportunity.title.ilike(like), Organisation.name.ilike(like), Opportunity.domain.ilike(like)))
@@ -46,20 +50,32 @@ def _filters(stmt, q, work_mode, domain):
         stmt = stmt.where(Opportunity.work_mode == work_mode)
     if domain:
         stmt = stmt.where(Opportunity.domain.ilike(domain))
+    if city:
+        stmt = stmt.where(Opportunity.location.ilike(f"%{city.strip()[:60]}%"))
     return stmt
+
+
+def _duration_fields(weeks: int | None, user: User, evidence: str | None = None) -> dict:
+    """Policy: only 6-8 weeks is ever accepted. A value typed by the Coordinator counts as verified by that Coordinator."""
+    if weeks is None:
+        return {"duration_weeks": None, "duration_status": "unverified", "duration_basis": None, "duration_source": None}
+    if not pol.duration_is_valid(weeks):
+        raise HTTPException(422, f"Internship duration must be {pol.MIN_WEEKS}-{pol.MAX_WEEKS} weeks (InternSync policy).")
+    return {"duration_weeks": weeks, "duration_status": pol.VERIFIED, "duration_source": "coordinator",
+            "duration_basis": (evidence or f"Confirmed by Coordinator {user.full_name}")[:1000]}
 
 
 # ---------------- Student: published + open only ----------------
 @router.get("/opportunities")
 def list_published(q: str | None = None, work_mode: str | None = Query(None, pattern="^(onsite|remote|hybrid|unknown)$"),
-                   domain: str | None = None, page: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50),
+                   domain: str | None = None, city: str | None = None, page: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50),
                    user: User = Depends(require_roles(Role.student, Role.supervisor, Role.coordinator)),
                    db: Session = Depends(get_db)):
+    # Published + verified 6-8 weeks + not expired. Islamabad/Rawalpindi first, then other Pakistan, then remote.
     stmt = (select(Opportunity, Organisation).join(Organisation, Organisation.id == Opportunity.organisation_id)
-            .where(Opportunity.status == dom.STUDENT_VISIBLE,
-                   or_(Opportunity.application_deadline.is_(None), Opportunity.application_deadline >= date.today()))
-            .order_by(Opportunity.created_at.desc(), Opportunity.id.desc()))
-    return _page(db, _filters(stmt, q, work_mode, domain), page, size)
+            .where(student_visible_clause())
+            .order_by(location_rank(), Opportunity.created_at.desc(), Opportunity.id.desc()))
+    return _page(db, _filters(stmt, q, work_mode, domain, city), page, size)
 
 
 @router.get("/opportunities/{opp_id}")
@@ -69,7 +85,7 @@ def get_published(opp_id: int, user: User = Depends(get_current_user), db: Sessi
     if not row:
         raise HTTPException(404, "Opportunity not found")
     opp, org = row
-    if user.role is not Role.coordinator and opp.status != dom.STUDENT_VISIBLE:
+    if user.role is not Role.coordinator and not pol.is_student_visible(opp.status, opp.duration_status, opp.duration_weeks, opp.application_deadline, date.today()):
         raise HTTPException(404, "Opportunity not found")  # pending/rejected items are indistinguishable from missing
     return _opp_out(opp, org)
 
@@ -100,6 +116,7 @@ class OppIn(BaseModel):
     domain: str | None = Field(None, max_length=100)
     work_mode: str = Field("unknown", pattern="^(onsite|remote|hybrid|unknown)$")
     duration_weeks: int | None = Field(None, ge=1, le=52)
+    duration_evidence: str | None = Field(None, max_length=500)
     location: str | None = Field(None, max_length=150)
     stipend: str | None = Field(None, max_length=100)
     application_deadline: date | None = None
@@ -154,15 +171,31 @@ def verify_org(org_id: int, user: User = Depends(coord), db: Session = Depends(g
 @router.get("/coordinator/opportunities")
 def list_all(q: str | None = None, status_: str | None = Query(None, alias="status"), otype: str | None = Query(None, alias="type"),
              work_mode: str | None = Query(None, pattern="^(onsite|remote|hybrid|unknown)$"), domain: str | None = None,
+             city: str | None = None, duration_status: str | None = Query(None, pattern="^(verified|unverified)$"),
+             source: str | None = Query(None, max_length=50),
              page: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50),
              user: User = Depends(coord), db: Session = Depends(get_db)):
     stmt = (select(Opportunity, Organisation).join(Organisation, Organisation.id == Opportunity.organisation_id)
-            .order_by(Opportunity.created_at.desc(), Opportunity.id.desc()))
+            .order_by(location_rank(), Opportunity.created_at.desc(), Opportunity.id.desc()))
     if status_:
         stmt = stmt.where(Opportunity.status == status_)
     if otype:
         stmt = stmt.where(Opportunity.opportunity_type == otype)
-    return _page(db, _filters(stmt, q, work_mode, domain), page, size)
+    if duration_status:
+        stmt = stmt.where(Opportunity.duration_status == duration_status)
+    if source:
+        stmt = stmt.where(Opportunity.source_name == source)
+    return _page(db, _filters(stmt, q, work_mode, domain, city), page, size)
+
+
+@router.get("/coordinator/opportunities/summary")
+def summary(user: User = Depends(coord), db: Session = Depends(get_db)):
+    by_status = dict(db.execute(select(Opportunity.status, func.count()).group_by(Opportunity.status)).all())
+    needs = db.scalar(select(func.count()).select_from(Opportunity).where(
+        Opportunity.status.in_(("pending_review", "approved")), Opportunity.duration_status != pol.VERIFIED)) or 0
+    visible = db.scalar(select(func.count()).select_from(Opportunity).where(student_visible_clause())) or 0
+    return {"by_status": by_status, "pending_review": by_status.get("pending_review", 0),
+            "needs_duration_verification": needs, "student_visible": visible}
 
 
 class OppPatch(BaseModel):
@@ -173,6 +206,7 @@ class OppPatch(BaseModel):
     domain: str | None = Field(None, max_length=100)
     work_mode: str | None = Field(None, pattern="^(onsite|remote|hybrid|unknown)$")
     duration_weeks: int | None = Field(None, ge=1, le=52)
+    duration_evidence: str | None = Field(None, max_length=500)  # where the Coordinator verified the duration
     location: str | None = Field(None, max_length=150)
     stipend: str | None = Field(None, max_length=100)
     application_deadline: date | None = None
@@ -194,6 +228,9 @@ def edit_opp(opp_id: int, data: OppPatch, user: User = Depends(coord), db: Sessi
     if opp is None:
         raise HTTPException(404, "Opportunity not found")
     changes = data.model_dump(exclude_unset=True)
+    evidence = changes.pop("duration_evidence", None)
+    if "duration_weeks" in changes:
+        changes.update(_duration_fields(changes["duration_weeks"], user, evidence))
     if "title" in changes:
         key = dom.normalize_title(changes["title"])
         if db.scalar(select(Opportunity.id).where(Opportunity.organisation_id == opp.organisation_id, Opportunity.normalized_title == key,
@@ -254,6 +291,8 @@ def create_opp(data: OppIn, user: User = Depends(coord), db: Session = Depends(g
                                               Opportunity.normalized_title == key, Opportunity.status != "archived")):
         raise HTTPException(409, "This organisation already has an opportunity with this title")
     payload = data.model_dump()
+    payload.pop("duration_evidence", None)
+    payload.update(_duration_fields(data.duration_weeks, user, data.duration_evidence))
     payload["required_skills"] = dom.parse_skills(data.required_skills)
     payload["preferred_skills"] = dom.parse_skills(data.preferred_skills)
     opp = Opportunity(**payload, normalized_title=key, created_by=user.id, source_name="manual", status="pending_review")
@@ -277,6 +316,8 @@ def set_status(opp_id: int, data: StatusIn, user: User = Depends(coord), db: Ses
         dom.check_opportunity_transition(opp.status, data.status, Actor.coordinator)
     except ValueError as e:
         raise HTTPException(409, str(e))
+    if data.status in ("approved", "published") and not (opp.duration_status == pol.VERIFIED and pol.duration_is_valid(opp.duration_weeks)):
+        raise HTTPException(409, "Duration Verification Required: confirm the internship lasts 6-8 weeks (edit the duration and note where you checked it) before approving.")
     prev, opp.status = opp.status, data.status
     if data.status == "published":
         opp.last_verified_at = datetime.now(timezone.utc)
@@ -286,6 +327,13 @@ def set_status(opp_id: int, data: StatusIn, user: User = Depends(coord), db: Ses
 
 
 # ---------------- CSV / Excel import: preview then commit (all-or-nothing) ----------------
+def _import_duration(weeks: int | None, user: User) -> dict:
+    """Imported durations outside 6-8 weeks are kept for review but stay unverified (they can never be approved)."""
+    if pol.duration_is_valid(weeks):
+        return _duration_fields(weeks, user, "Stated in the Coordinator-supplied import file")
+    return {"duration_weeks": weeks, "duration_status": "unverified", "duration_basis": None, "duration_source": None}
+
+
 async def _validated(db: Session, file: UploadFile):
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
@@ -334,7 +382,7 @@ async def import_commit(file: UploadFile = File(...), user: User = Depends(coord
         db.add(Opportunity(organisation_id=org.id, title=d["title"], normalized_title=dom.normalize_title(d["title"]),
                            description=d["description"], required_skills=d["required_skills"],
                            preferred_skills=d["preferred_skills"], domain=d["domain"], work_mode=d["work_mode"],
-                           duration_weeks=d["duration_weeks"], location=d["location"], stipend=d["stipend"],
+                           **_import_duration(d["duration_weeks"], user), location=d["location"], stipend=d["stipend"],
                            application_deadline=d["application_deadline"], application_method=d["application_method"],
                            application_url=d["application_url"], status="pending_review", source_name=src,
                            created_by=user.id))  # never auto-published

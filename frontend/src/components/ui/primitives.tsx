@@ -5,7 +5,7 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        'rounded-xl border border-slate-200 bg-white shadow-xs transition-colors duration-200 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100',
+        'rounded-2xl border border-slate-200/70 bg-white shadow-[0_2px_14px_rgba(30,58,138,0.07)] transition-colors duration-200 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:shadow-none',
         className
       )}
       {...props}
@@ -17,7 +17,7 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return (
     <input
       className={cn(
-        'h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none transition-colors duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500',
+        'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm outline-none transition-colors duration-200 focus:border-primary focus:ring-2 focus:ring-primary/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500',
         className
       )}
       {...props}

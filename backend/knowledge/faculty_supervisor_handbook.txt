@@ -1,0 +1,122 @@
+             Faculty
+             Supervisor
+             Handbook
+             Internship Course- 3 cr. hrs
+             A Guide for Faculty Supervising Internships
+
+
+
+
+             Version 1.0
+
+
+
+
+Department of Software Engineering
+             Faculty Supervisor Handbook
+                             Internship Course (3 Credit Hours)
+                                Department of Software Engineering
+                          Capital University of Science and Technology
+                                            Version 1.0
+
+
+1. Faculty Supervisor Responsibilities
+
+Introduction
+The Faculty Supervisor plays a key role in guiding, monitoring, and evaluating students
+throughout the internship.
+
+Responsibilities Before Internship
+•   Create a WhatsApp group or MS teams for the assigned students.
+•   Conduct introductory meeting with students via MS teams.
+•   Explain internship requirements and assessment process.
+•   Guide and help students in securing a suitable internship, if required.
+•   Collect the internship offer letter from the students.
+
+Responsibilities During Internship
+•   Conduct regular meetings with students. [At least one meeting every 2 weeks]
+•   Collect submissions of students on the portal every 2 weeks.
+•   Review and grade “Student internship report form” submitted by students at the end of week
+    2, 4 and 6.
+•   Review detailed progress report section submitted by the student.
+•   Review and keep record of “Site Supervisor Evaluation” submitted by students at the end of
+    week 2, 4 and 6.
+•   Provide feedback to the students.
+•   Communicate with the Site Supervisor if required. [Contact the site supervisor once
+    during the internship and once at the end to take feedback of the student]
+
+Responsibilities After Internship
+•   Review Final Internship Report.
+•   Evaluate and grade “Activity Log”.
+•   Evaluate student internship report, Presentation & Viva.
+•   Complete “Faculty Supervisor Evaluation Form”.
+•   Compile the complete result of the students and upload on the portal.
+                                                 Internship Calendar
+                     August 1 - September 11, 2026 | Biweekly Report Submission Schedule
+
+
+Week-by-Week Summary
+      Week                          Dates                                               Milestone
+     Before                16th & 17th July, 2026                                 Online Registration
+   Internship                  31st July, 2026                                  Offer Letter Submission
+     Week 1                 Aug 1 - Aug 7, 2026                                     Internship begins
+                                                            Biweekly Student internship report 1 +
+     Week 2                 Aug 8 - Aug 14, 2026
+                                                                Site Supervisor Evaluation 1 Due - Aug 14 (Fri)
+     Week 3                Aug 15 - Aug 21, 2026
+                                                            Biweekly Report 2 Student internship report 2 +
+     Week 4                Aug 22 - Aug 28, 2026
+                                                                Site Supervisor Evaluation 2 Due - Aug 28 (Fri)
+     Week 5                 Aug 29 - Sep 4, 2026
+                                                            Final / Biweekly Report 3 Student internship report 3 +
+     Week 6                 Sep 5 - Sep 11, 2026               Site Supervisor Evaluation 3 Due - Sep 11 (Fri) -
+                                                                                 Internship Ends
+                                                            Review Final Report, Activity Log, Report Evaluation,
+                               14th Sep, 2026
+                                                            Viva
+                                                               Compile the complete result of the students and
+                               15th Sep, 2026                  upload on the portal.
+
+                              17th Sep, 2026                          Grades Notification
+
+
+Note:
+Complete record submission through PDF file: Offer Letter +Activity Log+ Complete Biweekly Student Internship Report-forms (1,
+2, 3) + Site Supervisor Evaluation forms (1, 2, 3) + Internship Completion Certificate + Complete internship Report + Result.
+
+The Faculty Supervisor will submit this record to the Internship Coordinator on September 18, 2026.
+2. Internship Timeline & Assessment
+              Stage                                     Responsibility
+ Before Internship                 Guide student and collect offer letter
+ Week 2                         Student internship report 1 +
+                                Site Supervisor Evaluation 1
+ Week 4                         Student internship report 2 +
+                                Site Supervisor Evaluation 2
+ Week 6                         Student internship report 3 + Site
+                                Supervisor Evaluation 3
+ End of Internship              Review Final Report, Activity Log, Report Evaluation, Viva,
+                                Faculty Evaluation
+
+
+
+Assessment Breakdown
+     Component        Weight       Evaluator                Evaluation method
+ Site Supervisor      40%      On-Site Supervisor   Site Supervisor Evaluation 1 + 2 + 3
+ Evaluation
+ Internship           30%      Faculty Supervisor   Student internship report 1 + 2 + 3
+ Report/Viva
+ Faculty Supervisor   25%      Faculty Supervisor   Faculty Supervisor evaluation form
+ Evaluation
+ Activity Log         5%       Faculty Supervisor   Activity log submitted by student
+3. Evaluation Forms
+
+Site Supervisor Evaluation form
+
+
+
+
+    Site supervisor signature, stamp
+Student Internship Report form
+Faculty Supervisor Evaluation form
+Student Internship Activity Log
+

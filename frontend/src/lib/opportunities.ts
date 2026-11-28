@@ -16,6 +16,14 @@ export interface Opportunity {
   application_url: string | null
   status: string
   source_name: string
+  duration_status?: 'verified' | 'unverified'
+  duration_basis?: string | null
+  duration_source?: string | null
+  eligibility_status?: 'confirmed' | 'unknown'
+  eligibility_note?: string | null
+  needs_duration_verification?: boolean
+  source_url?: string | null
+  last_verified_at?: string | null
   organisation: {
     id: number
     name: string

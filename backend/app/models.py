@@ -154,16 +154,31 @@ class ImportRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ChatConversation(Base):
+    """One AI-assistant conversation. Owned by exactly one user; nobody else (including the Coordinator) can read it."""
+
+    __tablename__ = "chat_conversations"
+    __table_args__ = (Index("ix_chat_conv_user", "user_id", "updated_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(120), default="New conversation")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class ChatMessage(Base):
     """Per-user chatbot history. Only the owner can read it; the bot always re-queries fresh permitted data."""
 
     __tablename__ = "chat_messages"
-    __table_args__ = (Index("ix_chat_user_id", "user_id", "id"),)
+    __table_args__ = (Index("ix_chat_user_id", "user_id", "id"), Index("ix_chat_conversation", "conversation_id", "id"))
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    conversation_id: Mapped[int | None] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"))
     sender: Mapped[str] = mapped_column(String(10))  # user | assistant
     content: Mapped[str] = mapped_column(Text)
+    meta: Mapped[dict | None] = mapped_column(JSONB)  # assistant messages: intent, provider status, citations (no private data)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -269,6 +284,12 @@ class Opportunity(Base):
     # INFERENCE stored with its basis in `classification`; the Coordinator may correct it.
     opportunity_type: Mapped[str | None] = mapped_column(String(20))
     classification: Mapped[dict | None] = mapped_column(JSONB)
+    # Strict internship policy (docs/EXTERNAL_SOURCES.md): only 'verified' 6-8 week internships can reach students.
+    duration_status: Mapped[str] = mapped_column(String(15), default="unverified", server_default="unverified")  # verified | unverified
+    duration_basis: Mapped[str | None] = mapped_column(Text)  # exact source text (or coordinator evidence) behind the duration
+    duration_source: Mapped[str | None] = mapped_column(String(20))  # structured | description | coordinator
+    eligibility_status: Mapped[str] = mapped_column(String(15), default="unknown", server_default="unknown")  # confirmed | unknown
+    eligibility_note: Mapped[str | None] = mapped_column(String(400))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -447,23 +468,62 @@ class ProgressReport(Base):
 
 
 class Meeting(Base):
-    """Meeting record. Provider 'teams' (validated Teams link) or 'other' (any safe https link). No built-in video."""
+    """A meeting hosted by a Faculty Supervisor for their assigned students, held in the built-in room (LiveKit).
+    `provider` is 'internsync' for new meetings; 'teams'/'other' only exist on records created before the built-in room.
+    The Coordinator has no direct student-meeting module."""
 
     __tablename__ = "meetings"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organizer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    student_id: Mapped[int] = mapped_column(ForeignKey("student_profiles.user_id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[int | None] = mapped_column(ForeignKey("student_profiles.user_id", ondelete="CASCADE"), index=True)  # legacy 1:1 meetings
+    section_id: Mapped[int | None] = mapped_column(ForeignKey("sections.id", ondelete="SET NULL"))
     title: Mapped[str] = mapped_column(String(200))
     kind: Mapped[str] = mapped_column(String(15), default="followup")  # introductory | followup | visit
     agenda: Mapped[str | None] = mapped_column(Text)
     scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)  # stored in UTC
     duration_min: Mapped[int] = mapped_column(Integer, default=30)
-    provider: Mapped[str] = mapped_column(String(10), default="teams")
-    link: Mapped[str | None] = mapped_column(String(2048))
-    status: Mapped[str] = mapped_column(String(12), default="scheduled")  # scheduled | completed | cancelled
+    provider: Mapped[str] = mapped_column(String(10), default="internsync")
+    link: Mapped[str | None] = mapped_column(String(2048))  # legacy external link; unused by built-in meetings
+    room_name: Mapped[str | None] = mapped_column(String(64), unique=True)
+    waiting_room: Mapped[bool] = mapped_column(Boolean, default=True)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_screen_share: Mapped[bool] = mapped_column(Boolean, default=True)  # for students; the host can always share
+    allow_chat: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(12), default="scheduled")  # scheduled | live | ended | cancelled (legacy: completed)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     minutes: Mapped[str | None] = mapped_column(Text)
-    attendance: Mapped[str | None] = mapped_column(String(10))  # present | absent
+    attendance: Mapped[str | None] = mapped_column(String(10))  # legacy 1:1 attendance
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MeetingParticipant(Base):
+    """Who may be in a meeting. A user without a row cannot get a room token, whatever the meeting id."""
+
+    __tablename__ = "meeting_participants"
+    __table_args__ = (UniqueConstraint("meeting_id", "user_id", name="uq_meeting_participant"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(12), default="participant")  # host | participant
+    status: Mapped[str] = mapped_column(String(10), default="invited")  # invited | waiting | admitted | denied | removed
+    hand_raised: Mapped[bool] = mapped_column(Boolean, default=False)
+    attended: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MeetingMessage(Base):
+    __tablename__ = "meeting_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id", ondelete="CASCADE"), index=True)
+    sender_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(8), default="chat")  # chat | system
+    body: Mapped[str] = mapped_column(String(2000))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -632,3 +692,4 @@ class SyncRun(Base):
     duplicates: Mapped[int] = mapped_column(Integer, default=0)
     invalid: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(String(300))
+    stats: Mapped[dict | None] = mapped_column(JSONB)  # filter breakdown: not_internship, duration_out_of_range, not_eligible, needs_duration

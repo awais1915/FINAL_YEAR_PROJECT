@@ -1,44 +1,14 @@
-# Environment files (NEVER commit secrets or real credentials)
+# secrets and local state: NEVER commit
 .env
 *.env
 !.env.example
-*.env.local
-backend/.env
-frontend/.env
-
-# Python / Virtual Environment
+backend/storage/
+storage/
+backend/models/*/
 .venv/
 venv/
-env/
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Node / Frontend Build
 node_modules/
-dist/
-build/
-.npm/
-
-# User uploads & ephemeral files
-uploads/
-*.log
-
-# IDE & OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
-
-storage/
-
-# Database dumps (may contain private data)
-*.dump
-*.sql.gz
-*.zip
+__pycache__/
 .pytest_cache/
-storage/
+*.pyc
+dist/

@@ -1,0 +1,16 @@
+# Self-hosted media server (SFU) for the built-in meeting room.  Run:  docker compose -f infra/docker-compose.meetings.yml up
+# Needs LIVEKIT_API_KEY and LIVEKIT_API_SECRET in the environment (same values as backend/.env).
+services:
+  livekit:
+    image: livekit/livekit-server:latest      # pin a released version for production
+    command: --config /etc/livekit.yaml
+    restart: unless-stopped
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"            # signalling (WebSocket/HTTP) - put behind HTTPS (reverse proxy) in production
+      - "7881:7881"            # WebRTC over TCP (fallback when UDP is blocked)
+      - "50000-50100:50000-50100/udp"   # WebRTC media (UDP)
+      # production TURN (see livekit.yaml): 3478/udp and 5349/tcp

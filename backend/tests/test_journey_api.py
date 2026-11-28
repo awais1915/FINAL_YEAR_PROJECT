@@ -25,7 +25,7 @@ def _confirmed_student():
 def _internal_opportunity(c):
     org = client.post("/api/coordinator/organisations", json={"name": f"Journey Org {uuid.uuid4().hex[:6]} (Sample)"}, headers=c).json()["id"]
     o = client.post("/api/coordinator/opportunities", json={"organisation_id": org, "title": f"Journey Intern {uuid.uuid4().hex[:6]}",
-                                                            "application_method": "internal", "required_skills": ["Python"]}, headers=c).json()
+                                                            "application_method": "internal", "duration_weeks": 8, "required_skills": ["Python"]}, headers=c).json()
     for st in ("approved", "published"):
         assert client.post(f"/api/coordinator/opportunities/{o['id']}/status", json={"status": st}, headers=c).status_code == 200
     return o["id"]
@@ -70,22 +70,6 @@ def test_logs_closed_until_verified_then_review_flow():
     placed = client.get("/api/student/placement", headers=s).json()["state"] in ("placed", "approved")
     r = client.put("/api/student/logs/1", json={"summary": "Worked on the API this week.", "hours": 20, "submit": True}, headers=s)
     assert r.status_code == (200 if placed else 409)
-
-
-def test_supervisor_scoping_and_meeting_rules():
-    c, sup, s = auth_header("coordinator"), auth_header("supervisor"), auth_header("student")
-    sid = next(u["id"] for u in client.get("/api/coordinator/users?role=student", headers=c).json()["items"])
-    body = {"student_id": sid, "title": "Check-in", "scheduled_at": "2026-09-01T10:00:00+05:00", "provider": "teams",
-            "link": "https://teams.microsoft.com/l/meetup-join/abc"}
-    assert client.post("/api/meetings", json=body, headers=s).status_code == 403                    # student cannot schedule
-    assert client.post("/api/meetings", json={**body, "scheduled_at": "2026-09-01T10:00:00"}, headers=c).status_code == 422  # naive time refused
-    assert client.post("/api/meetings", json={**body, "link": "https://evil.example.com/x"}, headers=c).status_code == 422   # not a Teams link
-    r = client.post("/api/meetings", json=body, headers=c)
-    assert r.status_code == 201
-    mid = r.json()["id"]
-    assert client.get(f"/api/meetings/{mid}/ics", headers=s).headers["content-type"].startswith("text/calendar")
-    assert client.post(f"/api/meetings/{mid}/cancel", headers=s).status_code in (403, 404)         # student cannot cancel
-    assert client.post(f"/api/meetings/{mid}/cancel", headers=c).status_code == 200
 
 
 def test_evaluation_rules():

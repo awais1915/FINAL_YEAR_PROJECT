@@ -13,6 +13,7 @@ import { CoordinatorSettings } from '@/pages/CoordinatorSettings'
 import { CoordinatorSources } from '@/pages/CoordinatorSources'
 import { CoordinatorStudents } from '@/pages/CoordinatorStudents'
 import { EvaluationPage } from '@/pages/Evaluation'
+import { ChatPage } from '@/pages/ChatPage'
 import { Meetings } from '@/pages/Meetings'
 import { Notifications } from '@/pages/Notifications'
 import { ProfileCV } from '@/pages/ProfileCV'
@@ -45,7 +46,7 @@ const PAGES: Record<Role, Record<string, () => ReactElement>> = {
     meetings: () => <Meetings />,
     announcements: () => <Announcements />,
     support: () => <Support />,
-    notifications: () => <Notifications />,
+    assistant: () => <ChatPage />, notifications: () => <Notifications />,
   },
   supervisor: {
     dashboard: () => <SupervisorHome />,
@@ -55,7 +56,7 @@ const PAGES: Record<Role, Record<string, () => ReactElement>> = {
     meetings: () => <Meetings />,
     announcements: () => <Announcements />,
     support: () => <Support />,
-    notifications: () => <Notifications />,
+    assistant: () => <ChatPage />, notifications: () => <Notifications />,
   },
   coordinator: {
     dashboard: () => <CoordinatorHome />,
@@ -64,11 +65,10 @@ const PAGES: Record<Role, Record<string, () => ReactElement>> = {
     opportunities: () => <CoordinatorOpportunities />,
     sources: () => <CoordinatorSources />,
     reports: () => <CoordinatorReports />,
-    meetings: () => <Meetings />,
     announcements: () => <Announcements />,
     documents: () => <Resources />,
     settings: () => <CoordinatorSettings />,
-    notifications: () => <Notifications />,
+    assistant: () => <ChatPage />, notifications: () => <Notifications />,
   },
 }
 

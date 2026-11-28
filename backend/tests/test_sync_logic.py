@@ -20,8 +20,8 @@ class Due(unittest.TestCase):
         s = NS(enabled=True, permitted=True, last_run_at=NOW - timedelta(minutes=30), interval_hours=1)
         self.assertFalse(due(s, NOW))
 
-    def test_only_student_level_types_kept(self):
-        self.assertEqual(KEEP_TYPES, {"internship", "graduate", "entry_level"})
+    def test_only_internships_kept(self):
+        self.assertEqual(KEEP_TYPES, {"internship"})
 
 
 if __name__ == "__main__":

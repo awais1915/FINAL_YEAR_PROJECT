@@ -1,4 +1,4 @@
-import {
+import { Bot,
   Award,
   BarChart3,
   Bell,
@@ -55,6 +55,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: 'meetings', label: 'Meetings', icon: CalendarDays },
     { to: 'announcements', label: 'Announcements', icon: Megaphone },
     { to: 'support', label: 'Report an Issue', icon: LifeBuoy },
+    { to: 'assistant', label: 'AI Assistant', icon: Bot },
     { to: 'notifications', label: 'Notifications', icon: Bell },
   ],
   coordinator: [
@@ -64,10 +65,10 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: 'opportunities', label: 'Internship Opportunities', icon: Briefcase },
     { to: 'sources', label: 'External Sources', icon: Globe },
     { to: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
-    { to: 'meetings', label: 'Meetings', icon: CalendarDays },
     { to: 'announcements', label: 'Announcements', icon: Megaphone },
     { to: 'documents', label: 'Documents & Resources', icon: FileText },
     { to: 'settings', label: 'System Settings', icon: Settings },
+    { to: 'assistant', label: 'AI Assistant', icon: Bot },
     { to: 'notifications', label: 'Notifications', icon: Bell },
   ],
   supervisor: [
@@ -78,6 +79,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: 'meetings', label: 'Meetings', icon: CalendarDays },
     { to: 'announcements', label: 'Announcements', icon: Megaphone },
     { to: 'support', label: 'Student Issues', icon: LifeBuoy },
+    { to: 'assistant', label: 'AI Assistant', icon: Bot },
     { to: 'notifications', label: 'Notifications', icon: Bell },
   ],
 }

@@ -129,13 +129,40 @@ def score_one(profile: dict, prefs: dict, opp: dict, sem: float | None, cfg: Mat
     }
 
 
+FEATURE_NAMES = ["skill", "semantic", "preference", "skill_missing", "semantic_missing", "preference_missing",
+                 "required_total", "matched_required_ratio", "missing_required_count"]
+
+
+def feature_row(r: dict) -> dict:
+    """Features of one scored (student, opportunity) pair. Use THIS function when building a training set in Colab so
+    training and serving compute identical features (prevents train/serve skew). Missing components are flagged, not zero-filled silently."""
+    c = r["components"]
+    req_total = len(r["matching_required"]) + len(r["missing_required"])
+    return {"skill": c["skill"] or 0.0, "semantic": c["semantic"] or 0.0, "preference": c["preference"] or 0.0,
+            "skill_missing": float(c["skill"] is None), "semantic_missing": float(c["semantic"] is None),
+            "preference_missing": float(c["preference"] is None), "required_total": float(req_total),
+            "matched_required_ratio": (len(r["matching_required"]) / req_total) if req_total else 0.0,
+            "missing_required_count": float(len(r["missing_required"]))}
+
+
 def rank(profile: dict, prefs: dict, opps: list[dict], backend: Backend, cfg: MatchConfig = MatchConfig(),
-         today: date | None = None) -> dict:
+         today: date | None = None, ranker=None, use_learned_ordering: bool = False) -> dict:
     """Rank opportunities for one student. Eligible items first (by score), ineligible listed after, never hidden silently."""
     today = today or date.today()
     sims = backend.similarities(student_text(profile), [opportunity_text(o) for o in opps]) if student_text(profile).strip() else [None] * len(opps)
     results = [score_one(profile, prefs, o, s, cfg, today) for o, s in zip(opps, sims)]
-    results.sort(key=lambda r: (not r["eligibility"]["eligible"], -(r["score"] if r["score"] is not None else -1), r["opportunity_id"] or 0))
-    return {"results": results,
+    learned_version = None
+    if ranker is not None and results:
+        try:
+            for r, val in zip(results, ranker.predict([feature_row(r) for r in results])):
+                r["learned_score"] = round(val, 4)       # a model output, kept separate from the transparent score
+            learned_version = ranker.version
+        except Exception:                                 # a broken model must never break recommendations
+            for r in results:
+                r.pop("learned_score", None)
+    key = (lambda r: (not r["eligibility"]["eligible"], -r.get("learned_score", -1.0), r["opportunity_id"] or 0)) if (use_learned_ordering and learned_version) else \
+          (lambda r: (not r["eligibility"]["eligible"], -(r["score"] if r["score"] is not None else -1), r["opportunity_id"] or 0))
+    results.sort(key=key)
+    return {"results": results, "learned_ranker_version": learned_version,
             "model": {"matcher": MATCHER_VERSION, "similarity_backend": backend.name, "backend_version": backend.version},
             "config": cfg.as_dict(), "score_meaning": SCORE_MEANING}

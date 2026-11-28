@@ -1,5 +1,5 @@
 """Supervisor assignment, activity logs, progress reports, meetings, issues and evaluation (SRS Modules 7-9, 12)."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -15,9 +15,8 @@ from app.deps import get_current_user, require_roles
 from app.domain.analytics import placement_state
 from app.domain.allocation import Sup, Unit, plan_allocation
 from app.domain.grading import DEFAULT_PASS_PERCENT, DEFAULT_WEIGHTS, ComponentScore, compute_result, validate_weights
-from app.domain.meetings import DEFAULT_MEETING_INTERVAL_DAYS, meeting_status, validate_teams_link
-from app.domain.opportunities import is_safe_url
-from app.models import (ActivityLog, Evaluation, IssueReport, Meeting, MeetingActionItem, Placement, ProgressReport, Registration,
+from app.domain.meetings import DEFAULT_MEETING_INTERVAL_DAYS, meeting_status
+from app.models import (ActivityLog, Evaluation, IssueReport, Meeting, MeetingParticipant, Placement, ProgressReport, Registration,
                         Role, StudentProfile, SupervisorAssignment, SupervisorProfile, User)
 
 router = APIRouter(prefix="/api", tags=["supervision"])
@@ -230,7 +229,7 @@ def student_progress(student_id: int, user: User = Depends(get_current_user), db
     pl = db.scalar(select(Placement).where(Placement.student_id == student_id, Placement.status != "cancelled"))
     logs = db.scalars(select(ActivityLog).where(ActivityLog.student_id == student_id).order_by(ActivityLog.week_no)).all()
     reps = db.scalars(select(ProgressReport).where(ProgressReport.student_id == student_id).order_by(ProgressReport.cycle_no)).all()
-    last = db.scalar(select(func.max(Meeting.scheduled_at)).where(Meeting.student_id == student_id, Meeting.status == "completed"))
+    last = _last_meeting(db, student_id)
     interval = _interval(db)
     return {"student": {"id": u.id, "name": u.full_name, "reg_no": sp.reg_no, "semester": sp.semester},
             "placement_state": placement_state(pl.status if pl else None),
@@ -261,6 +260,14 @@ def set_site_supervisor(student_id: int, data: SiteSupIn, user: User = Depends(s
     return {"ok": True}
 
 
+def _last_meeting(db: Session, student_id: int):
+    """Most recent meeting the student actually attended (new rooms) or a legacy completed one-to-one meeting."""
+    new = db.scalar(select(func.max(Meeting.ended_at)).join(MeetingParticipant, MeetingParticipant.meeting_id == Meeting.id)
+                    .where(MeetingParticipant.user_id == student_id, MeetingParticipant.attended.is_(True), Meeting.status == "ended"))
+    old = db.scalar(select(func.max(Meeting.scheduled_at)).where(Meeting.student_id == student_id, Meeting.status == "completed"))
+    return max([x for x in (new, old) if x is not None], default=None)
+
+
 def _interval(db) -> int:
     v = config_value(db, "meetings.min_interval_days", DEFAULT_MEETING_INTERVAL_DAYS)
     try:
@@ -269,175 +276,7 @@ def _interval(db) -> int:
         return DEFAULT_MEETING_INTERVAL_DAYS
 
 
-# ============================ Meetings (Teams link or other safe link; no built-in video) ============================
-class MeetingIn(BaseModel):
-    student_id: int
-    title: str = Field(min_length=3, max_length=200)
-    kind: str = Field("followup", pattern="^(introductory|followup|visit)$")
-    agenda: str | None = Field(None, max_length=3000)
-    scheduled_at: datetime
-    duration_min: int = Field(30, ge=10, le=240)
-    provider: str = Field("teams", pattern="^(teams|other)$")
-    link: str | None = Field(None, max_length=2048)
-
-
-def _check_link(provider: str, link: str | None) -> str | None:
-    link = (link or "").strip() or None
-    if link is None:
-        return None
-    ok = validate_teams_link(link) if provider == "teams" else is_safe_url(link)
-    if not ok:
-        raise HTTPException(422, "Enter a valid Microsoft Teams meeting link (https://teams.microsoft.com/...)." if provider == "teams"
-                            else "Enter a valid public https link.")
-    return link
-
-
-def _utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        raise HTTPException(422, "scheduled_at must include a time zone (e.g. 2026-08-05T10:00:00+05:00).")
-    return dt.astimezone(timezone.utc)
-
-
-def _meeting_out(m: Meeting, db: Session, with_items: bool = False) -> dict:
-    d = {"id": m.id, "student_id": m.student_id, "organizer_id": m.organizer_id, "title": m.title, "kind": m.kind, "agenda": m.agenda,
-         "scheduled_at": m.scheduled_at, "duration_min": m.duration_min, "provider": m.provider, "link": m.link,
-         "link_missing": m.link is None, "status": m.status, "minutes": m.minutes, "attendance": m.attendance}
-    if with_items:
-        d["action_items"] = [{"id": a.id, "text": a.text, "due_date": a.due_date, "done": a.done}
-                             for a in db.scalars(select(MeetingActionItem).where(MeetingActionItem.meeting_id == m.id).order_by(MeetingActionItem.id))]
-    return d
-
-
-def _meeting_for(db, user, mid, organizer_only=False) -> Meeting:
-    m = db.get(Meeting, mid)
-    if m is None or not can_access_student(db, user, m.student_id):
-        raise HTTPException(404, "Meeting not found")
-    if organizer_only and not (user.role is Role.coordinator or m.organizer_id == user.id):
-        raise HTTPException(403, "Only the organiser or the Coordinator can change this meeting.")
-    return m
-
-
-@router.post("/meetings", status_code=201)
-def create_meeting(data: MeetingIn, user: User = Depends(staff), db: Session = Depends(get_db)):
-    if user.role is Role.supervisor and not supervises(db, user.id, data.student_id):
-        raise HTTPException(403, "You can only schedule meetings with your assigned students.")
-    if db.get(StudentProfile, data.student_id) is None:
-        raise HTTPException(404, "Student not found")
-    m = Meeting(organizer_id=user.id, student_id=data.student_id, title=data.title, kind=data.kind, agenda=data.agenda,
-                scheduled_at=_utc(data.scheduled_at), duration_min=data.duration_min, provider=data.provider,
-                link=_check_link(data.provider, data.link))
-    db.add(m)
-    db.flush()
-    notify(db, [data.student_id], "meeting", "Meeting scheduled", f"{m.title} on {m.scheduled_at:%Y-%m-%d %H:%M} UTC.")
-    audit(db, user, "meeting.create", "meeting", m.id)
-    db.commit()
-    return _meeting_out(m, db)
-
-
-@router.get("/meetings")
-def list_meetings(when: str = Query("all", pattern="^(all|upcoming|past)$"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    stmt = select(Meeting).order_by(Meeting.scheduled_at.desc())
-    if user.role is Role.student:
-        stmt = stmt.where(Meeting.student_id == user.id)
-    elif user.role is Role.supervisor:
-        stmt = stmt.where(Meeting.student_id.in_(assigned_student_ids(db, user.id) or [-1]))
-    now = datetime.now(timezone.utc)
-    if when == "upcoming":
-        stmt = stmt.where(Meeting.scheduled_at >= now, Meeting.status == "scheduled")
-    elif when == "past":
-        stmt = stmt.where(Meeting.scheduled_at < now)
-    rows = db.scalars(stmt.limit(200)).all()
-    names = {u.id: u.full_name for u in db.scalars(select(User).where(User.id.in_({m.student_id for m in rows} or {-1})))}
-    return {"items": [{**_meeting_out(m, db), "student_name": names.get(m.student_id)} for m in rows]}
-
-
-@router.get("/meetings/{mid}")
-def get_meeting(mid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return _meeting_out(_meeting_for(db, user, mid), db, with_items=True)
-
-
-class MeetingPatch(BaseModel):
-    title: str | None = Field(None, min_length=3, max_length=200)
-    agenda: str | None = Field(None, max_length=3000)
-    scheduled_at: datetime | None = None
-    duration_min: int | None = Field(None, ge=10, le=240)
-    provider: str | None = Field(None, pattern="^(teams|other)$")
-    link: str | None = Field(None, max_length=2048)
-
-
-@router.patch("/meetings/{mid}")
-def update_meeting(mid: int, data: MeetingPatch, user: User = Depends(staff), db: Session = Depends(get_db)):
-    m = _meeting_for(db, user, mid, organizer_only=True)
-    if m.status != "scheduled":
-        raise HTTPException(409, "Only scheduled meetings can be changed.")
-    changed_time = data.scheduled_at is not None and _utc(data.scheduled_at) != m.scheduled_at
-    for f in ("title", "agenda", "duration_min", "provider"):
-        if getattr(data, f) is not None:
-            setattr(m, f, getattr(data, f))
-    if data.scheduled_at is not None:
-        m.scheduled_at = _utc(data.scheduled_at)
-    if data.link is not None or data.provider is not None:
-        m.link = _check_link(m.provider, data.link if data.link is not None else m.link)
-    notify(db, [m.student_id], "meeting", "Meeting rescheduled" if changed_time else "Meeting updated", m.title)
-    audit(db, user, "meeting.update", "meeting", m.id)
-    db.commit()
-    return _meeting_out(m, db)
-
-
-@router.post("/meetings/{mid}/cancel")
-def cancel_meeting(mid: int, user: User = Depends(staff), db: Session = Depends(get_db)):
-    m = _meeting_for(db, user, mid, organizer_only=True)
-    if m.status != "scheduled":
-        raise HTTPException(409, "Only scheduled meetings can be cancelled.")
-    m.status = "cancelled"
-    notify(db, [m.student_id], "meeting", "Meeting cancelled", m.title)
-    audit(db, user, "meeting.cancel", "meeting", m.id)
-    db.commit()
-    return {"status": m.status}
-
-
-class CompleteIn(BaseModel):
-    minutes: str | None = Field(None, max_length=8000)
-    attendance: str = Field("present", pattern="^(present|absent)$")
-    action_items: list[str] = Field(default_factory=list, max_length=20)
-
-
-@router.post("/meetings/{mid}/complete")
-def complete_meeting(mid: int, data: CompleteIn, user: User = Depends(staff), db: Session = Depends(get_db)):
-    m = _meeting_for(db, user, mid, organizer_only=True)
-    if m.status == "cancelled":
-        raise HTTPException(409, "A cancelled meeting cannot be completed.")
-    m.status, m.minutes, m.attendance = "completed", data.minutes, data.attendance
-    for t in data.action_items:
-        if t.strip():
-            db.add(MeetingActionItem(meeting_id=m.id, text=t.strip()[:500]))
-    notify(db, [m.student_id], "meeting", "Meeting minutes recorded", m.title)
-    audit(db, user, "meeting.complete", "meeting", m.id)
-    db.commit()
-    return _meeting_out(m, db, with_items=True)
-
-
-@router.post("/meetings/{mid}/actions/{aid}/toggle")
-def toggle_action(mid: int, aid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    m = _meeting_for(db, user, mid)
-    a = db.get(MeetingActionItem, aid)
-    if a is None or a.meeting_id != m.id:
-        raise HTTPException(404, "Action item not found")
-    a.done = not a.done
-    db.commit()
-    return {"done": a.done}
-
-
-@router.get("/meetings/{mid}/ics")
-def meeting_ics(mid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    m = _meeting_for(db, user, mid)
-    end = m.scheduled_at + timedelta(minutes=m.duration_min)
-    f = lambda d: d.strftime("%Y%m%dT%H%M%SZ")  # noqa: E731
-    esc = lambda s: (s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")  # noqa: E731
-    body = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Internship Placement System//EN", "BEGIN:VEVENT", f"UID:meeting-{m.id}@ips",
-                        f"DTSTAMP:{f(datetime.now(timezone.utc))}", f"DTSTART:{f(m.scheduled_at)}", f"DTEND:{f(end)}", f"SUMMARY:{esc(m.title)}",
-                        f"DESCRIPTION:{esc((m.agenda or '') + (' Link: ' + m.link if m.link else ''))}", "END:VEVENT", "END:VCALENDAR", ""])
-    return Response(body, media_type="text/calendar", headers={"Content-Disposition": f'attachment; filename="meeting-{m.id}.ics"'})
+# Meetings moved to app/routers/meetings.py (built-in room). Only the compliance overview stays here.
 
 
 @router.get("/coordinator/meeting-compliance")
@@ -447,7 +286,7 @@ def meeting_compliance(user: User = Depends(coord), db: Session = Depends(get_db
                       .outerjoin(Placement, (Placement.student_id == User.id) & (Placement.status != "cancelled"))).all()
     out = []
     for uid, name, reg, pst in rows:
-        last = db.scalar(select(func.max(Meeting.scheduled_at)).where(Meeting.student_id == uid, Meeting.status == "completed"))
+        last = _last_meeting(db, uid)
         st = meeting_status(last, now, interval, internship_started=pst in LIVE_PLACEMENT)
         out.append({"student_id": uid, "name": name, "reg_no": reg, "last_meeting": last, "status": st})
     return {"interval_days": interval, "items": out, "attention": [r for r in out if r["status"] in ("overdue", "never_met")]}

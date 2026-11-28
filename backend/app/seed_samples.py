@@ -46,7 +46,8 @@ def main(remove: bool = False) -> None:
             db.add(Opportunity(
                 organisation_id=org.id, title=o["title"], normalized_title=nt, description=f"{o['description']}\n\n{NOTE}",
                 required_skills=o["required_skills"], preferred_skills=o["preferred_skills"], domain=o["domain"],
-                work_mode=MODES[i % len(MODES)], duration_weeks=8, location=org.city, application_method=("internal" if i % 3 == 0 else "external"),
+                work_mode=MODES[i % len(MODES)], duration_weeks=8, duration_status="verified", duration_source="coordinator",
+                duration_basis="Sample record (clearly labelled as sample data)", location=org.city, application_method=("internal" if i % 3 == 0 else "external"),
                 application_url=(None if i % 3 == 0 else "https://example.org/sample-not-a-real-vacancy"), status="published", source_name=SOURCE))
             created += 1
         db.commit()

@@ -203,6 +203,7 @@ OPP_TRANSITIONS = {
     ("pending_review", "approved"), ("pending_review", "rejected"), ("approved", "published"),
     ("approved", "rejected"), ("published", "closed"), ("published", "archived"), ("closed", "archived"),
     ("rejected", "pending_review"), ("closed", "published"),
+    ("pending_review", "archived"), ("approved", "archived"), ("rejected", "archived"),
 }
 STUDENT_VISIBLE = "published"
 

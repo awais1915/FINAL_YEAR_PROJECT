@@ -22,7 +22,15 @@ interface OrgApiStatus {
 
 interface Src {
   key: string; name: string; enabled: boolean; permitted: boolean; note: string | null; interval_hours: number; implemented: boolean; last_run_at: string | null
-  last_run: { ok: boolean; fetched: number; created: number; updated: number; duplicates: number; invalid: number; error: string | null; at: string } | null
+  config_status?: { configured?: boolean; has_api_key?: boolean; host?: string | null; required_env?: string[] } | null
+  last_run: { ok: boolean; fetched: number; created: number; updated: number; duplicates: number; invalid: number; error: string | null; at: string; stats?: Record<string, number> | null } | null
+}
+
+const STAT_LABEL: Record<string, string> = {
+  not_internship: 'not an internship',
+  duration_out_of_range: 'duration outside 6-8 weeks',
+  not_eligible: 'not open to applicants from Pakistan / outside Pakistan',
+  needs_duration_verification: 'new, duration verification required',
 }
 
 export function CoordinatorSources() {
@@ -66,9 +74,19 @@ export function CoordinatorSources() {
             <Button size="sm" variant="outline" disabled={!s.implemented || !s.permitted} onClick={() => patch(s.key, { enabled: !s.enabled }, s.enabled ? 'Source disabled.' : 'Source enabled.')}>{s.enabled ? 'Disable' : 'Enable'}</Button>
             <Button size="sm" disabled={!s.implemented || !s.enabled} onClick={() => sync(s.key)}>Synchronise now</Button>
           </div>
+          {s.config_status && s.key === 'jooble' && (
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              API key: <strong>{s.config_status.has_api_key ? 'Configured (hidden)' : 'Not set — add JOOBLE_API_KEY to backend/.env'}</strong> · Host: {s.config_status.host}
+            </p>
+          )}
           {s.last_run && <p className="text-xs text-slate-500">Last run {fmtDateTime(s.last_run.at)}: {s.last_run.ok ? `${s.last_run.fetched} fetched, ${s.last_run.created} new, ${s.last_run.updated} updated, ${s.last_run.duplicates} duplicates, ${s.last_run.invalid} skipped` : `failed (${s.last_run.error})`}</p>}
+          {s.last_run?.ok && s.last_run.stats && (
+            <ul className="list-disc pl-5 text-xs text-slate-500">
+              {Object.entries(s.last_run.stats).map(([k, v]) => <li key={k}>{v} {STAT_LABEL[k] ?? k}</li>)}
+            </ul>
+          )}
         </Card>))}
-      <p className="text-xs text-slate-500">Review new records in Internship Opportunities (filter by status &ldquo;pending review&rdquo;). Remote listings are not assumed to accept applicants from Pakistan. For scheduled runs use: python -m app.services.sync</p>
+      <p className="text-xs text-slate-500">Strict policy: only internships lasting 6-8 weeks are stored (Islamabad/Rawalpindi first, then other Pakistani cities, then remote roles open to applicants from Pakistan). Unclear durations are marked &ldquo;Duration Verification Required&rdquo; and cannot be approved until you confirm them. Review new records in Internship Opportunities. Scheduled runs: set SYNC_SCHEDULER_ENABLED=true or run python -m app.services.sync from Task Scheduler.</p>
     </div>
   )
 }

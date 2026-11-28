@@ -1,18 +1,14 @@
 """Database-grounded response generator for the three role-specific AI chatbots.
 
-Uses the optional OpenAI-compatible LLM endpoint when configured (`CHATBOT_LLM_PROVIDER=openai_compatible`),
-and always falls back cleanly to deterministic, database-grounded synthesis so the chatbot works offline and in tests
-without fabricating a single number or record.
+Builds the grounded answer (markdown + cards) directly from permitted database records. No AI model is involved here:
+the AI provider layer (providers/) may rewrite or extend this answer, and when no model is available the user is told so.
 """
 from __future__ import annotations
 
-import json
-import urllib.request
+import re
 
-from app.ai.chatbot.prompts import SYSTEM_PROMPTS
-from app.core.config import settings
-from app.domain.opportunities import is_safe_url
 from app.models import Role
+
 
 
 def _format_student_card(s: dict) -> str:
@@ -268,42 +264,79 @@ def _generate_coordinator_reply(intent: str, ctx: dict) -> str:
     )
 
 
-def _call_optional_llm(role: Role, message: str, context: dict, fallback_reply: str) -> str:
-    """If an external OpenAI-compatible LLM endpoint is configured, synthesize a natural response grounded in `context`."""
-    if not settings.chatbot_llm_configured:
-        return fallback_reply
-    url = settings.chatbot_llm_base_url.strip()
-    if not is_safe_url(url):
-        return fallback_reply
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if settings.chatbot_llm_api_key.strip():
-        headers["Authorization"] = f"Bearer {settings.chatbot_llm_api_key.strip()}"
-    payload = {
-        "model": settings.chatbot_llm_model,
-        "temperature": 0.1,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPTS[role]},
-            {
-                "role": "user",
-                "content": f"Authorized database context (JSON):\n{json.dumps(context, default=str)[:6000]}\n\nUser question: {message}",
-            },
-        ],
-    }
-    try:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=settings.chatbot_llm_timeout_seconds) as resp:
-            body = json.loads(resp.read(1_000_000).decode("utf-8"))
-            txt = body["choices"][0]["message"]["content"].strip()
-            return txt or fallback_reply
-    except Exception:
-        return fallback_reply
+# ------------------------------------------------------------------------------------------------------------------
+# Card syntax understood by the frontend MarkdownRenderer:  :::info|status|deadline|warning|success Title  ...  :::
+# Everything below is built ONLY from the permitted database context passed in (never from model output).
+def card(kind: str, title: str, body: str) -> str:
+    return f":::{kind} {title}\n{body}\n:::"
+
+
+_PLACEMENT_LABEL = {"unplaced": "No verified placement yet", "pending_verification": "Offer accepted: waiting for Coordinator verification",
+                    "placed": "Placed: verified by the Coordinator", "approved": "Placed: officially approved"}
+
+
+def _student_next_step(s: dict) -> str | None:
+    cv = s.get("cv")
+    if not cv:
+        return "Upload your CV in **Profile & CV** so the system can match you with internships."
+    if not cv.get("confirmed"):
+        return "Review and **confirm** the details extracted from your CV in **Profile & CV**. Matching only uses confirmed information."
+    if any(o.get("decision") == "pending" and o.get("review_status") != "rejected" for o in (s.get("offers") or [])):
+        return "You have an offer waiting. Accept or decline it in **Applications & Offers**."
+    state = s.get("placement_state")
+    if state == "pending_verification":
+        return "Your accepted offer is waiting for Coordinator verification. No action is needed from you right now."
+    if state in ("placed", "approved"):
+        pending = [l for l in (s.get("logs") or []) if l.get("status") in ("draft", "returned")]
+        return f"Complete and submit your weekly log for Week {pending[0]['week']} in **Logs & Reports**." if pending else "Keep your weekly logs and progress reports up to date in **Logs & Reports**."
+    if not (s.get("applications") or []):
+        return "Browse **Discover Internships** and apply to opportunities that match your skills."
+    return "Track your applications in **Applications & Offers**."
+
+
+def _decorate(role: Role, intent: str, ctx: dict, text: str) -> str:
+    extra: list[str] = []
+    if role is Role.student:
+        s = ctx.get("student") or {}
+        if s and intent in ("applications_placement", "overview"):
+            extra.append(card("status", "Placement status", _PLACEMENT_LABEL.get(s.get("placement_state"), str(s.get("placement_state")))))
+        if s and intent in ("meetings_deadlines", "overview"):
+            cal = s.get("calendar") or {}
+            lines = [f"- {lbl}: **{cal[k]}**" for k, lbl in (("offer_letter_due", "Offer letter due"), ("final_review", "Final review")) if cal.get(k)]
+            rep = cal.get("report_due")
+            if isinstance(rep, dict):
+                lines += [f"- Report {k}: **{v}**" for k, v in rep.items()]
+            if lines:
+                extra.append(card("deadline", "Important deadlines", "\n".join(lines)))
+        returned = [l for l in (s.get("logs") or []) if l.get("status") == "returned"]
+        if returned and intent in ("logs_reports_workflows", "overview"):
+            extra.append(card("warning", "Changes requested", "Your supervisor returned: " + ", ".join(f"Week {l['week']}" for l in returned) + ". Please revise and resubmit."))
+        step = _student_next_step(s) if s and intent in ("overview", "applications_placement", "profile_cv", "logs_reports_workflows") else None
+        if step:
+            extra.append(card("info", "Recommended next step", step))
+    elif role is Role.supervisor and intent in ("overview", "logs_reports_workflows"):
+        p_logs, p_reps = ctx.get("pending_logs") or [], ctx.get("pending_reports") or []
+        if p_logs or p_reps:
+            extra.append(card("warning", "Reviews waiting", f"{len(p_logs)} activity log(s) and {len(p_reps)} progress report(s) are waiting for your review."))
+    elif role is Role.coordinator and intent == "overview":
+        pw = ctx.get("pending_workflows") or {}
+        items = [f"- {n} {label}" for n, label in ((pw.get("applications_to_review", 0), "application(s) to review"), (pw.get("opportunities_pending_review", 0), "opportunity(ies) pending review"),
+                                                  (pw.get("open_issues", 0), "open issue(s)"), (ctx.get("unassigned_count", 0), "student(s) without a supervisor")) if n]
+        if items:
+            extra.append(card("warning", "Needs attention", "\n".join(items)))
+    return text + ("\n\n" + "\n\n".join(extra) if extra else "")
 
 
 def generate_response(role: Role, intent: str, message: str, context: dict) -> str:
+    """Grounded answer built directly from permitted database records (no AI model involved). Markdown with card blocks."""
     if role is Role.student:
         base = _generate_student_reply(intent, context)
     elif role is Role.supervisor:
         base = _generate_supervisor_reply(intent, context)
     else:
         base = _generate_coordinator_reply(intent, context)
-    return _call_optional_llm(role, message, context, base)
+    first, _, rest = base.partition("\n")
+    m = re.match(r"^\*\*([^*\n]+?)\*\*:?\s*$", first)
+    if m:
+        base = f"## {m.group(1)}" + ("\n" + rest if rest else "")
+    return _decorate(role, intent, context, base)

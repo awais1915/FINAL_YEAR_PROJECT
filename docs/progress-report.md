@@ -52,3 +52,10 @@
 - **Part F & H (In-App Modals/Dialogs & Verification):**
   - Replaced all browser-native `window.confirm` and `window.prompt` calls with `<ConfirmDialog />`, `<PromptDialog />`, and `<Modal />` (`components/Dialog.tsx`).
   - Added `tests/test_portal_redesign.py` and verified full backend suite (`231 passed`) and frontend build (`oxlint` 0 errors, `tsc -b && vite build` 0 errors).
+
+## Session 3: Antigravity upgrade audit + meeting/AI/security backend
+See docs/audit-v2.md. Executed here: meeting-room/LiveKit/runtime-check tests 24 OK; AI + registry + leakage tests 33 OK. DB-backed suites and the whole frontend: not executed / not provided.
+**Next:** receive the frontend, build the meeting room UI, Meetings page, chatbot UI, charts, button system, toasts/modals; run `pytest` and the two-browser meeting test on your machine.
+
+## Session 5: role-based AI assistants
+Added: pure access policy, provider layer (Ollama/OpenAI-compatible), RAG with citations, conversations (migration 0012), card-based replies, Chat page, shared floating widget. Executed: AI/ML/chatbot logic 62 tests OK; markdown parser 22 assertions OK; frontend type-check 0 errors in new code. Not executed: DB-backed tests, real model, browser. See docs/CHATBOT_ARCHITECTURE.md.

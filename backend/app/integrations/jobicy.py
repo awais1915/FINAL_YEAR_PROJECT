@@ -25,6 +25,7 @@ DEFAULT_URL = "https://jobicy.com/api/v2/remote-jobs?count=50"
 ALLOWED_HOSTS = {"jobicy.com"}
 SOURCE = "jobicy"
 MIN_INTERVAL_HOURS = 1
+INTERNSHIP_TAGS = ("internship", "intern", "trainee")
 _TAG = re.compile(r"<[^>]+>")
 _INTERN = re.compile(r"\b(intern|internship|trainee|apprentice)\b", re.I)
 _GRAD = re.compile(r"\b(graduate|fresh graduate|new grad|recent graduate)\b", re.I)
@@ -48,6 +49,8 @@ class Normalised:
     employment_types: list[str]
     level: str | None
     published: str | None
+    salary: str | None = None  # only when the source states one
+    structured_weeks: float | None = None  # only when the source has a duration field
 
 
 def clean_text(raw: object, limit: int = 5000) -> str:
@@ -144,6 +147,22 @@ def fetch(url: str = DEFAULT_URL, timeout: float = 10.0, retries: int = 3, opene
             time.sleep(delay)
             delay *= 2
     raise SourceError(f"The source is unavailable ({last}).")
+
+
+def fetch_internships(opener=urllib.request.urlopen, pause: float = 1.0) -> dict:
+    """Jobicy has no free-text search, so ask for its internship tags and merge the (de-duplicated) results.
+    Three polite requests per run; the sync layer enforces the provider's once-per-hour guidance."""
+    merged: dict[str, dict] = {}
+    for i, tag in enumerate(INTERNSHIP_TAGS):
+        if i:
+            time.sleep(pause)
+        payload = fetch(f"{DEFAULT_URL.split('?')[0]}?count=100&tag={tag}", opener=opener)
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs", []), list):
+            raise SourceError("Unexpected response format from the source.")
+        for j in payload.get("jobs", []):
+            if isinstance(j, dict) and j.get("id") is not None:
+                merged[str(j["id"])] = j
+    return {"jobs": list(merged.values())}
 
 
 def dup_key(company: str, title: str) -> tuple[str, str]:

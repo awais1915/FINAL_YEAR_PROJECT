@@ -15,3 +15,5 @@ pypdf==5.*
 python-docx==1.*
 scikit-learn==1.5.*
 # Optional (enables BGE/MiniLM; app falls back to TF-IDF without it): sentence-transformers==3.*
+# Optional, only when you connect a trained scikit-learn model from Colab (ml/README.md):
+# joblib>=1.3

@@ -6,11 +6,12 @@ from app.core.config import settings
 from app.db import engine
 from app.ai.chatbot import router as chatbot_router
 from app.routers import ai, auth, insights, integrations, opportunities, platform, portal, profile, supervision, workflow
-from app.routers import academics, registration, tasks
+from app.routers import academics, meetings, registration, tasks
+from app.services.scheduler import lifespan
 
 settings.validate_runtime()
 
-app = FastAPI(title="Internship Placement System API")
+app = FastAPI(title="Internship Placement System API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,7 +39,7 @@ app.include_router(portal.router)
 app.include_router(opportunities.router)
 app.include_router(profile.router)
 app.include_router(ai.router)
-for _r in (workflow.router, supervision.router, platform.router, insights.router, integrations.router, registration.router, academics.router, tasks.router, chatbot_router.router):
+for _r in (workflow.router, supervision.router, platform.router, insights.router, integrations.router, registration.router, academics.router, tasks.router, meetings.router, chatbot_router.router):
     app.include_router(_r)
 
 

@@ -23,9 +23,12 @@ const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** Machine-readable reason when the server sends {code, message} (e.g. meeting join: not_started, locked, ended). */
+  code?: string
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -40,7 +43,12 @@ function describeDetail(detail: unknown): string {
     })
     return parts.filter(Boolean).join('; ') || 'Please check the form and try again.'
   }
+  if (detail && typeof detail === 'object' && 'message' in detail) return String((detail as { message: unknown }).message)
   return 'Request failed'
+}
+
+function codeOf(detail: unknown): string | undefined {
+  return detail && typeof detail === 'object' && 'code' in detail ? String((detail as { code: unknown }).code) : undefined
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -60,7 +68,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* non-JSON error body */
     }
-    throw new ApiError(res.status, describeDetail(detail))
+    throw new ApiError(res.status, describeDetail(detail), codeOf(detail))
   }
   return res.json() as Promise<T>
 }
@@ -138,3 +146,9 @@ export function uploadWithProgress<T>(
   })
 }
 
+
+/** Fire-and-forget POST that survives tab close (used so leaving a meeting is recorded even if the tab is closed). */
+export function postKeepalive(path: string): void {
+  const token = tokenStore.get()
+  void fetch(`${API_BASE}${path}`, { method: 'POST', keepalive: true, headers: token ? { Authorization: `Bearer ${token}` } : {} }).catch(() => undefined)
+}

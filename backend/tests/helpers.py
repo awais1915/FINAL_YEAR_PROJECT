@@ -96,7 +96,9 @@ class TestData:
             q("DELETE FROM announcements WHERE author_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM task_submissions WHERE student_id = ANY(:ids) OR reviewed_by = ANY(:ids)", ids=list(ids))
             q("DELETE FROM submission_tasks WHERE supervisor_id = ANY(:ids)", ids=list(ids))
-            for tbl in ("evaluations", "activity_logs", "progress_reports", "meetings", "cv_documents"):
+            q("DELETE FROM meetings WHERE organizer_id = ANY(:ids) OR student_id = ANY(:ids) OR id IN "
+              "(SELECT meeting_id FROM meeting_participants WHERE user_id = ANY(:ids))", ids=list(ids))  # participants/messages/actions cascade
+            for tbl in ("evaluations", "activity_logs", "progress_reports", "cv_documents"):
                 q(f"DELETE FROM {tbl} WHERE student_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM registrations WHERE student_id = ANY(:ids)", ids=list(ids))
             if self.section_ids:

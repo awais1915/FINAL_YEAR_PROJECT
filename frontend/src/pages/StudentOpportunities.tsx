@@ -61,11 +61,13 @@ function OrganisationAvatar({ org }: { org: Opportunity['organisation'] }) {
 export function StudentOpportunities() {
   const [q, setQ] = useState('')
   const [mode, setMode] = useState('')
+  const [city, setCity] = useState('')
   const [page, setPage] = useState(1)
   const [openId, setOpenId] = useState<number | null>(null)
   const params = new URLSearchParams({ page: String(page), size: '10' })
   if (q.trim()) params.set('q', q.trim())
   if (mode) params.set('work_mode', mode)
+  if (city) params.set('city', city)
   const { data, error, loading, reload } = useApi<Page<Opportunity>>(`/api/opportunities?${params}`)
   const pages = data ? Math.max(1, Math.ceil(data.total / data.size)) : 1
 
@@ -104,6 +106,23 @@ export function StudentOpportunities() {
           <option value="onsite">On-site</option>
           <option value="remote">Virtual</option>
           <option value="hybrid">Hybrid</option>
+        </select>
+        <select
+          aria-label="Filter by city"
+          className={`${selectCls} min-w-44`}
+          value={city}
+          onChange={(e) => {
+            setCity(e.target.value)
+            setPage(1)
+          }}
+        >
+          <option value="">All locations</option>
+          <option value="Islamabad">Islamabad</option>
+          <option value="Rawalpindi">Rawalpindi</option>
+          <option value="Lahore">Lahore</option>
+          <option value="Karachi">Karachi</option>
+          <option value="Peshawar">Peshawar</option>
+          <option value="Remote">Remote</option>
         </select>
       </div>
 
@@ -168,6 +187,12 @@ export function StudentOpportunities() {
                     <p className="whitespace-pre-line text-slate-700 dark:text-slate-300">
                       {o.description ?? 'No description provided.'}
                     </p>
+                    <dl className="grid gap-x-4 gap-y-1 text-xs text-slate-600 sm:grid-cols-2 dark:text-slate-400">
+                      <div><dt className="inline font-medium">Duration: </dt><dd className="inline">{o.duration_weeks ? `${o.duration_weeks} weeks (verified)` : 'Not stated'}</dd></div>
+                      <div><dt className="inline font-medium">Stipend: </dt><dd className="inline">{o.stipend ?? 'Not stated'}</dd></div>
+                      <div className="sm:col-span-2"><dt className="inline font-medium">Eligibility: </dt><dd className="inline">{o.eligibility_status === 'confirmed' && o.eligibility_note ? o.eligibility_note : 'Not stated by the source'}</dd></div>
+                      <div><dt className="inline font-medium">Source: </dt><dd className="inline">{o.source_name === 'manual' ? 'Added by the Coordinator' : o.source_name}</dd></div>
+                    </dl>
                     <div className="flex flex-wrap gap-1.5">
                       {o.required_skills.map((s) => (
                         <Badge key={s} className="bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">

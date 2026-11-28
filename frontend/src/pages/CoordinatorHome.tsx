@@ -42,7 +42,7 @@ export function CoordinatorHome() {
     applications_to_review: '../placement',
     logs_and_reports_to_review: '../reports',
     open_issues: '../reports',
-    meetings_overdue: '../meetings',
+    meetings_overdue: '../students',
     opportunities_pending_review: '../opportunities',
   }
 

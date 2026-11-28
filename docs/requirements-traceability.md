@@ -68,3 +68,13 @@ SRS roles Super Admin, Company Representative and HoD are not login roles. Their
 | E14 Sessions/config | `routers/platform.py` | CoordinatorSettings | - | Built |
 | E15 Audit | `audit.py`, `routers/platform.py` | CoordinatorSettings | `test_backbone.py` | Built |
 | External discovery | `integrations/`, `services/sync.py` | CoordinatorSources | `tests/test_jobicy.py`, `test_sync_logic.py` | Built (live call unverified) |
+
+## AI assistants (change request 2026-11-23)
+| Requirement | Implementation | Tests | Status |
+|---|---|---|---|
+| Three role-isolated assistants | `service.get_welcome/ask`, `prompts.py`, role from token | `test_chatbot_conversations.py` | Built; DB tests not run |
+| Backend authorisation before retrieval | `policy.decide_access`, `permissions.evaluate_query_access` | `tests/ai/test_chatbot_policy_rag.py` (executed) | Verified (logic) |
+| Provider independence, Ollama + API | `providers/*`, `factory.py`, config | `tests/ai/test_chatbot_providers.py` (executed) | Verified with fake HTTP; real model untested |
+| RAG over policy/handbook/SRS with citations | `rag.py`, `backend/knowledge/` | `test_chatbot_policy_rag.py` (executed) | Verified |
+| Conversation management, owner-only | `ChatConversation`, migration 0012, router | `test_chatbot_conversations.py` | Built; not run |
+| Chat page + floating assistant, safe cards/markdown | `ChatPage.tsx`, `ChatWidget.tsx`, `components/chat/*`, `lib/markdown.ts` | markdown parser 22 assertions (executed) | Built; not run in browser |

@@ -27,6 +27,7 @@ class Settings(BaseSettings):
 
     upload_dir: str = "storage"  # outside any public/static directory; set an absolute path in production
     cv_max_bytes: int = 5 * 1024 * 1024
+    ml_models_dir: str = "models"  # trained-model folders (one per model id) copied here from Google Colab; see ml/README.md
     ai_model: str = "bge-small"  # bge-small | minilm | bge-base | tfidf (fallback is automatic if the model is unavailable)
 
     env: str = "development"  # development | staging | production
@@ -55,12 +56,42 @@ class Settings(BaseSettings):
     org_api_max_pages: int = 5
     org_api_allowed_hosts: str = ""  # comma-separated hostnames; if blank, derived from org_api_base_url
 
+    # Jooble (https://jooble.org/api/about, free key by e-mail). The key is part of the request path: never log full URLs.
+    jooble_api_key: str = ""
+    jooble_base_url: str = "https://jooble.org/api"  # keys are per country site, e.g. https://pk.jooble.org/api if issued there
+    jooble_keywords: str = "internship,intern,trainee"
+    jooble_locations: str = "Islamabad,Rawalpindi,Lahore,Karachi,Peshawar,Pakistan"
+    jooble_max_pages: int = 2
+    jooble_page_size: int = 50
+    jooble_timeout_seconds: float = 15.0
+    # In-process scheduler (alternative to Windows Task Scheduler / cron running `python -m app.services.sync`).
+    sync_scheduler_enabled: bool = False
+    sync_check_minutes: int = 60
+    # Synchronised records without a deadline disappear from the Student Portal if their source stops listing them.
+    external_max_age_days: int = 60
+
     # Optional external LLM for role-specific chatbot synthesis (Phase 5); falls back to grounded deterministic synthesis
-    chatbot_llm_provider: str = ""  # "" | "openai_compatible"
-    chatbot_llm_base_url: str = ""
-    chatbot_llm_api_key: str = ""
-    chatbot_llm_model: str = "gpt-4o-mini"
-    chatbot_llm_timeout_seconds: float = 12.0
+    # AI chatbot provider (see docs/CHATBOT_ARCHITECTURE.md). ollama = local open-source model; openai_compatible = any hosted/self-hosted
+    # OpenAI-style API (e.g. Gemini's compatibility endpoint); none = no AI model (the assistant says so and shows database summaries only).
+    chatbot_provider: str = ""
+    chatbot_model: str = ""
+    ollama_base_url: str = "http://localhost:11434"
+    chatbot_api_base_url: str = ""
+    chatbot_api_key: str = ""
+    chatbot_timeout_seconds: float = 60.0
+    # Hosted providers: database records are NOT sent unless this is true. Local (Ollama) models always receive the permitted context.
+    chatbot_share_context: bool = False
+
+    # Built-in meeting platform (self-hosted LiveKit SFU). The API secret stays on the server and is never sent to a browser.
+    livekit_url: str = ""            # WebSocket URL browsers connect to, e.g. wss://meet.example.com
+    livekit_http_url: str = ""       # server-to-server URL for moderation, e.g. http://localhost:7880
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+    meeting_token_ttl_seconds: int = 3600
+
+    @property
+    def livekit_configured(self) -> bool:
+        return bool(self.livekit_url and self.livekit_api_key and self.livekit_api_secret)
 
     @property
     def database_url(self) -> str:
@@ -89,28 +120,15 @@ class Settings(BaseSettings):
     def org_api_configured(self) -> bool:
         return bool(self.org_api_base_url.strip())
 
-    @property
-    def chatbot_llm_configured(self) -> bool:
-        return bool(self.chatbot_llm_provider.strip() and self.chatbot_llm_base_url.strip())
-
     def validate_runtime(self) -> None:
         """Refuse insecure combinations instead of silently falling back."""
-        if self.env not in {"development", "staging", "production"}:
-            raise RuntimeError("ENV must be development, staging or production")
-        if self.auth_mode not in {"demo", "microsoft"}:
-            raise RuntimeError("AUTH_MODE must be demo or microsoft")
-        if self.auth_mode == "demo":
-            if self.env == "production":
-                raise RuntimeError("AUTH_MODE=demo is not allowed when ENV=production")
-            if self.env == "staging" and not self.demo_auth_staging_enabled:
-                raise RuntimeError("AUTH_MODE=demo in staging requires DEMO_AUTH_STAGING_ENABLED=true")
-        if self.auth_mode == "microsoft" and not self.microsoft_configured:
-            raise RuntimeError("AUTH_MODE=microsoft requires MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET, MS_REDIRECT_URI")
-        if self.env != "development":
-            if len(self.jwt_secret) < 32:
-                raise RuntimeError("JWT_SECRET must be at least 32 characters outside development")
-            if "*" in self.cors_origins:
-                raise RuntimeError("CORS_ORIGINS must not contain * outside development")
+        from app.core.runtime_checks import runtime_problems
+        problems = runtime_problems(
+            env=self.env, auth_mode=self.auth_mode, demo_staging=self.demo_auth_staging_enabled, microsoft_configured=self.microsoft_configured,
+            jwt_secret=self.jwt_secret, cors_origins=self.cors_origins, postgres_password=self.postgres_password,
+            database_url_override=bool(self.database_url_override), livekit_secret=self.livekit_api_secret)
+        if problems:
+            raise RuntimeError("Unsafe configuration: " + "; ".join(problems))
 
 
 settings = Settings()

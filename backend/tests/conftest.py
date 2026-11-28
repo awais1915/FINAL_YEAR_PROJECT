@@ -13,7 +13,7 @@ os.environ["POSTGRES_DB"] = TEST_DB
 os.environ["DATABASE_URL_OVERRIDE"] = ""  # never let a hosted/production URL from .env leak into tests
 os.environ["ENV"] = "development"
 os.environ["AUTH_MODE"] = "demo"
-os.environ.setdefault("CHATBOT_LLM_PROVIDER", "")  # tests use the deterministic (no external LLM) generator
+os.environ.setdefault("CHATBOT_PROVIDER", "")  # tests use the deterministic (no external LLM) generator
 os.environ["ORG_API_BASE_URL"] = ""
 
 import psycopg  # noqa: E402

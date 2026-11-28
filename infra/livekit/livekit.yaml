@@ -1,0 +1,18 @@
+# LiveKit server configuration (development defaults). Keys come from the LIVEKIT_KEYS environment variable.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false      # set true when the server has a public IP (production / cloud VM)
+logging:
+  level: info
+# Production: enable the built-in TURN relay so people behind strict firewalls/NAT can still connect.
+# Requires a DNS name and a TLS certificate for that name.
+# turn:
+#   enabled: true
+#   domain: turn.example.edu
+#   tls_port: 5349
+#   udp_port: 3478
+#   cert_file: /certs/fullchain.pem
+#   key_file: /certs/privkey.pem

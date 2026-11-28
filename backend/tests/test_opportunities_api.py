@@ -11,7 +11,7 @@ def _org(h):
 
 
 def _opp(h, org_id, **kw):
-    body = {"organisation_id": org_id, "title": f"Intern {uuid.uuid4().hex[:6]}", "work_mode": "remote",
+    body = {"organisation_id": org_id, "title": f"Intern {uuid.uuid4().hex[:6]}", "work_mode": "remote", "duration_weeks": 8,
             "application_url": "https://example.org/apply", **kw}
     r = client.post("/api/coordinator/opportunities", json=body, headers=h)
     assert r.status_code == 201, r.text

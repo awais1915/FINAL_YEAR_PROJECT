@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react'
 import { Card } from '@/components/ui/primitives'
 
+/** Coordinated chart colours: blue, green, purple, orange, teal, pink. */
+export const PALETTE = ['#2563eb', '#10b981', '#8b5cf6', '#f97316', '#14b8a6', '#ec4899']
+
 export function Stat({
   title,
   value,
@@ -89,8 +92,11 @@ export function BarChart({ title, data, hint }: { title: string; data: Bar[]; hi
                     width={W - 20}
                     height={h}
                     rx={4}
-                    className="fill-primary dark:fill-blue-500"
-                  />
+                    className="ips-grow-y cursor-default transition-opacity hover:opacity-80"
+                    style={{ fill: PALETTE[i % PALETTE.length], animationDelay: `${i * 45}ms` }}
+                  >
+                    <title>{`${d.label}: ${d.value}`}</title>
+                  </rect>
                   <text
                     x={W / 2}
                     y={H - h + 9}
@@ -233,7 +239,7 @@ export function DonutChart({
   hint?: string
 }) {
   const total = data.reduce((s, d) => s + d.value, 0)
-  const palette = ['#16a34a', '#1d4ed8', '#f59e0b', '#e11d48', '#6366f1', '#64748b']
+  const palette = PALETTE
   const R = 42
   const C = 2 * Math.PI * R
 
@@ -316,7 +322,7 @@ export function HBars({ title, data, hint }: { title: string; data: Bar[]; hint?
         <p className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">No data yet</p>
       ) : (
         <ul className="mt-3 space-y-2.5">
-          {data.map((d) => (
+          {data.map((d, i) => (
             <li key={d.label} className="text-xs">
               <div className="mb-1 flex justify-between text-slate-600 capitalize dark:text-slate-300">
                 <span>{d.label}</span>
@@ -324,8 +330,8 @@ export function HBars({ title, data, hint }: { title: string; data: Bar[]; hint?
               </div>
               <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800">
                 <div
-                  className="h-2 rounded-full bg-primary transition-all duration-300 dark:bg-blue-500"
-                  style={{ width: `${(d.value / max) * 100}%` }}
+                  className="ips-grow-x h-2 rounded-full"
+                  style={{ width: `${(d.value / max) * 100}%`, background: PALETTE[i % PALETTE.length], animationDelay: `${i * 60}ms` }}
                 />
               </div>
             </li>

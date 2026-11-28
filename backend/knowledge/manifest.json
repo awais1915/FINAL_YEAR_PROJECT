@@ -1,0 +1,8 @@
+[
+  {"file": "cust_internship_policy.txt", "title": "CUST Internship Policy", "kind": "policy", "audience": ["student", "supervisor", "coordinator"]},
+  {"file": "faculty_supervisor_handbook.txt", "title": "Faculty Supervisor Handbook", "kind": "handbook", "audience": ["supervisor", "coordinator"]},
+  {"file": "srs.txt", "title": "Software Requirements Specification (SRS)", "kind": "srs", "audience": ["supervisor", "coordinator"]},
+  {"file": "guide_student.md", "title": "Student Portal Guide", "kind": "guide", "audience": ["student"]},
+  {"file": "guide_supervisor.md", "title": "Supervisor Portal Guide", "kind": "guide", "audience": ["supervisor"]},
+  {"file": "guide_coordinator.md", "title": "Coordinator Portal Guide", "kind": "guide", "audience": ["coordinator"]}
+]

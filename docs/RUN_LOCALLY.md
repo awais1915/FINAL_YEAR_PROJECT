@@ -1,81 +1,64 @@
-# Run on your laptop (Windows / PowerShell)  - checkpoint session1c
+# Run on your laptop (Windows / PowerShell)
 
-Needs: Python 3.12, Node.js 20+, PostgreSQL running on port 5432. Folder names below assume you unzipped to `D:\FYP\`.
+Needs: Python 3.12, Node 20+, PostgreSQL (port 5432), **Docker Desktop** (only for the meeting media server).
 
 ## 1. Database (once)
-In pgAdmin or `psql`: create an empty database named `internship_placement`.
 ```
 psql -U postgres -c "CREATE DATABASE internship_placement;"
 ```
-
 ## 2. Backend
 ```
-cd D:\FYP\FINAL_YEAR_PROJECT-main\backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1          # if blocked:  Set-ExecutionPolicy -Scope Process Bypass
+cd backend
+python -m venv .venv ; .\.venv\Scripts\Activate.ps1      # if blocked: Set-ExecutionPolicy -Scope Process Bypass
 pip install -r requirements.txt
 copy .env.example .env
 ```
-Open `backend\.env` and set: `POSTGRES_PASSWORD`, `JWT_SECRET` (run `python -c "import secrets; print(secrets.token_urlsafe(48))"`), and the three `DEMO_*_PASSWORD` values (you choose them, 8+ characters). Leave `AUTH_MODE=demo`.
+Edit `.env`: `POSTGRES_PASSWORD`, `JWT_SECRET` (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), demo passwords, and for meetings
+`LIVEKIT_API_KEY=devkey` and `LIVEKIT_API_SECRET=<48+ random chars>` (keep `LIVEKIT_URL=ws://localhost:7880`, `LIVEKIT_HTTP_URL=http://localhost:7880`).
 ```
-alembic upgrade head                   # applies 0001..0008
-python -m app.seed                     # 3 demo users + demo students
-python -m app.seed_samples             # 14 clearly-labelled FICTIONAL sample opportunities
+alembic upgrade head          # applies up to 0011 (meeting platform)
+python -m app.seed            # as in your existing README
 uvicorn app.main:app --reload --port 8000
-# optional, external job sources (after enabling a source in the UI):  python -m app.services.sync
 ```
-Check http://localhost:8000/health  (database: connected) and http://localhost:8000/docs.
-
-## 3. Frontend (second terminal)
+## 3. Meeting media server (second terminal)
 ```
-cd D:\FYP\FINAL_YEAR_PROJECT-main\frontend
-npm install
-npm run lint
-npm run build
-npm run dev
+cd infra
+$env:LIVEKIT_API_KEY="devkey"; $env:LIVEKIT_API_SECRET="<same secret as .env>"
+docker compose -f docker-compose.meetings.yml up
 ```
-Open http://localhost:5173.
-
-## 4. Automated checks
+## 4. Frontend (third terminal)
+```
+cd frontend
+npm install            # use install, NOT npm ci: livekit-client was added and the lock file is not updated yet
+npm run lint ; npm run build ; npm run dev     # http://localhost:5173
+```
+## 5. Tests
 ```
 cd backend
-python -m unittest discover -s tests/domain -t .      # 48 tests, no DB needed
-python -m unittest tests.test_jobicy tests.test_sync_logic   # 14 tests, mocked, no network
-python -m unittest discover -s tests/ai -t .          # 16 tests, no DB needed
-pytest -v                                             # DB tests (needs steps 1-2 done)
+python -m unittest discover -s tests/domain -t .      # pure logic incl. meeting policy + LiveKit tokens
+python -m unittest discover -s tests/ai -t .          # AI, ML registry, leakage checks
+pytest -v                                             # DB-backed suites incl. tests/test_meetings_api.py
 ```
-
-## 5. Manual checklist (tick each; tell me what fails)
-Demo logins: `student@internsync.demo`, `supervisor@internsync.demo`, `coordinator@internsync.demo`, with the passwords you put in `.env`. Pick the matching role on the first screen.
-- [ ] Each of the 3 roles can log in; a wrong role/password is refused.
-- [ ] Coordinator > Opportunities: sample records appear as "published". Add one manually: it shows "pending review"; Approve, then Publish.
-- [ ] Coordinator: Template button downloads CSV; upload it, "Check file" shows rows, Import adds them as pending review. A file with a bad row imports nothing.
-- [ ] Student > Discover Internships: only published items; search, filter and pagination work; "Go to application page" opens a new tab.
-- [ ] Student > Profile & CV: save preferences; upload a PDF/DOCX CV (try a .exe: must be refused); review extracted skills; Confirm.
-- [ ] Student > AI Matching: before confirming the CV you get a clear message; after confirming you get ranked results with "Why this match?".
-- [ ] A pending (unpublished) opportunity never appears for the student.
-- [ ] Supervisor/Coordinator cannot open Student pages (403 / redirect).
-All menu pages are now API-connected. Follow docs/DEMO_SCRIPT.md for the full journey (apply > offer > verify > logs > meetings > evaluation > result).
-
-## 6. Optional: real embedding models
-```
-pip install sentence-transformers
-python -m app.ai.run_evaluation --models bge-small minilm bge-base
-```
-First run downloads model weights (internet needed). Set `AI_MODEL` in `.env` to your choice. Without this, matching uses the TF-IDF fallback.
+## 6. Two-browser meeting test (this is the real acceptance test)
+1. Browser A (normal window): sign in as a **supervisor** that has an assigned student. Meetings > Schedule meeting, pick the student, time = now.
+2. Browser B (private window): sign in as that **student**. Meetings > the meeting appears with a notification.
+3. A: open the meeting > Start meeting (allow camera/microphone). B: Open lobby > Ask to join. A: Participants panel > Admit.
+4. Check both directions: video, audio, mute/unmute, camera off/on, Share screen, Chat, Raise hand (B), Reactions, Lock (A) then a third student cannot join, Remove (A), Leave and Rejoin, End for everyone (A), then open History and see minutes.
+5. Negative checks: an unassigned student opens `/meet/<id>` (must say not a participant); the Coordinator opens `/meet/<id>` (redirected) and has no Meetings menu.
+6. Poor network: Chrome DevTools > Network > Slow 3G while in a call; use Low bandwidth / Audio only; set Offline for 10 s and confirm "Reconnecting" then recovery.
+Send me any failure with the browser console text.
 
 ## 7. Common problems
 | Symptom | Fix |
-|---------|-----|
-| `password authentication failed` | wrong `POSTGRES_PASSWORD` in `.env` |
-| `alembic ... Can't locate revision` or a migration error | send me the full message; 0004-0006 were never run before |
-| `ModuleNotFoundError` | venv not active; run `pip install -r requirements.txt` again |
-| 401 on every request | backend not running or JWT_SECRET changed; log in again |
-| Frontend `Network error` | backend not on port 8000 |
-| `npm run build` type error | send me the exact lines |
-| Upload fails 422 | scanned/image PDFs are unsupported; use a text-based CV |
-To reset sample data: `python -m app.seed_samples --remove`.
+|---|---|
+| "The meeting server is not configured" | set LIVEKIT_* in `backend/.env` and restart the backend |
+| Join works but no video/audio | LiveKit not running or ports 7880/7881/50000-50100 blocked; check `docker compose logs livekit` |
+| Camera permission denied | allow it in the browser site settings (http is allowed only on localhost) |
+| `Unsafe configuration:` on startup | placeholder JWT secret / weak DB password outside development; fix `.env` |
+| `npm ci` fails | run `npm install` |
 
-## 8. What to send me after running
-1. Output of `alembic upgrade head`, `pytest -v`, `npm run lint`, `npm run build` (copy any error text).
-2. Which checklist items failed.
+## AI assistant (local model)
+1. Install Ollama (https://ollama.com), then `ollama pull llama3.2:3b` (or a model your RAM can run).
+2. In `backend/.env`: `CHATBOT_PROVIDER=ollama`, `CHATBOT_MODEL=llama3.2:3b`, `OLLAMA_BASE_URL=http://localhost:11434`.
+3. `alembic upgrade head` (migration 0012 adds conversations). Open **AI Assistant** in the sidebar or the floating button.
+Without Ollama the assistant still works from the database/documents and shows "AI model not connected".

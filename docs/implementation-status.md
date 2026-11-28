@@ -13,3 +13,14 @@ Legend: **Verified** = executed and verified against live PostgreSQL 18.6 (`inte
 | **Phase 8: Bulk Student Registration** | `domain/student_sheet.py`, `routers/registration.py`, migration `0009` | `CoordinatorStudents.tsx` (Bulk Registration tab) | `tests/domain/test_student_sheet.py` (5 tests) + `tests/test_registration_sections_allocation.py` | **Verified** |
 | **Phase 9: Coordinator Administration UI** | `routers/portal.py`, `academics.py`, `registration.py` | `CoordinatorStudents.tsx`, `CoordinatorReports.tsx`, `CoordinatorSources.tsx` | `npm run lint` (`oxlint`) + `npm run build` (`tsc -b && vite build`) | **Verified** |
 | **Core E1–E15 Modules** | `auth.py`, `portal.py`, `profile.py`, `opportunities.py`, `ai.py`, `workflow.py`, `supervision.py`, `platform.py`, `insights.py` | All 20 portal pages | `test_auth.py`, `test_rbac.py`, `test_opportunities_api.py`, `test_ai.py`, `test_domain.py` | **Verified** |
+
+
+## Update (session 4: frontend integrated)
+| Area | Status |
+|---|---|
+| Design system (Akademi-style layout, blue sidebar kept, semantic buttons, colourful reduced-motion-safe charts, right panel) | Built; type-checked only |
+| Meeting room + Meetings page | Built; **not run in a browser; real audio/video unverified** |
+| Coordinator meetings | Removed (nav, routes, API 403) |
+| Chatbot UI (Markdown, copy, regenerate, typing indicator) | Built; type-checked only |
+| Frontend helper tests (button tone inference, duration formatting) | 26 assertions executed OK |
+| Not built | recording, server-side captions, virtual backgrounds, host transfer, per-track network stats |

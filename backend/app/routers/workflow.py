@@ -67,7 +67,7 @@ def apply(data: ApplyIn, user: User = Depends(student_only), db: Session = Depen
     if not data.consent:
         raise HTTPException(422, "You must give consent to share your profile and CV before applying.")
     opp = db.get(Opportunity, data.opportunity_id)
-    if opp is None or opp.status != "published":
+    if opp is None or opp.status != "published" or opp.duration_status != "verified":
         raise HTTPException(404, "Opportunity not found")
     if opp.application_deadline is not None and opp.application_deadline < date.today():
         raise HTTPException(409, "The application deadline has passed.")
@@ -148,7 +148,7 @@ class ClaimIn(BaseModel):
 @router.post("/student/external-claims", status_code=201)
 def external_claim(data: ClaimIn, user: User = Depends(student_only), db: Session = Depends(get_db)):
     opp = db.get(Opportunity, data.opportunity_id)
-    if opp is None or opp.status != "published":
+    if opp is None or opp.status != "published" or opp.duration_status != "verified":
         raise HTTPException(404, "Opportunity not found")
     if db.scalar(select(ExternalApplicationClaim.id).where(ExternalApplicationClaim.student_id == user.id,
                                                           ExternalApplicationClaim.opportunity_id == opp.id)):

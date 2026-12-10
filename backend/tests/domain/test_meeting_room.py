@@ -197,3 +197,46 @@ class RuntimeChecks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoordinatorJoin(unittest.TestCase):
+    def test_coordinator_join_rules(self):
+        from app.domain.meeting_room import decide_coordinator_join as d
+        self.assertEqual(d(meeting_status="live", participant_status=None).outcome, "allow")
+        self.assertEqual(d(meeting_status="live", participant_status="admitted").outcome, "allow")
+        self.assertEqual(d(meeting_status="scheduled", participant_status=None).reason, "not_started")
+        self.assertEqual(d(meeting_status="ended", participant_status=None).reason, "ended")
+        self.assertEqual(d(meeting_status="cancelled", participant_status=None).reason, "cancelled")
+        self.assertEqual(d(meeting_status="live", participant_status="removed").outcome, "deny")
+
+
+class ServerReachability(unittest.TestCase):
+    """GET / health probe used by /api/meetings/server-status (no credentials sent)."""
+
+    def test_ws_url_maps_to_http(self):
+        from app.integrations.livekit import http_base_from_ws
+        self.assertEqual(http_base_from_ws("ws://localhost:7880"), "http://localhost:7880")
+        self.assertEqual(http_base_from_ws("wss://meet.cust.edu.pk"), "https://meet.cust.edu.pk")
+        self.assertEqual(http_base_from_ws(""), "")
+        self.assertEqual(http_base_from_ws("localhost:7880"), "")
+
+    def test_ping_ok_http_error_and_refused(self):
+        from app.integrations.livekit import ping
+        seen = []
+
+        def ok(req, timeout):
+            seen.append((req.full_url, req.get_method(), req.headers))
+            return FakeResp("OK")
+        self.assertTrue(ping("http://localhost:7880", opener=ok))
+        self.assertEqual(seen[0][:2], ("http://localhost:7880/", "GET"))
+        self.assertNotIn("Authorization", seen[0][2])
+
+        def http404(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, None)
+        self.assertTrue(ping("http://localhost:7880", opener=http404))       # process answers -> reachable
+
+        def refused(req, timeout):
+            raise urllib.error.URLError("connection refused")
+        self.assertFalse(ping("http://localhost:7880", opener=refused))
+        self.assertFalse(ping("", opener=ok))
+        self.assertFalse(ping("ftp://x", opener=ok))

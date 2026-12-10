@@ -124,5 +124,40 @@ class Factory(unittest.TestCase):
         self.assertIsNone(get_provider(s2))
 
 
+class HealthCheck(unittest.TestCase):
+    """Live status shown in the assistant header: never 'connected' unless the service confirmed the model."""
+
+    def test_ollama_states(self):
+        ok = lambda req, timeout: Resp({"models": [{"name": "llama3.2:3b"}, {"name": "qwen2.5:7b"}]})  # noqa: E731
+        p = OllamaProvider("http://localhost:11434", "qwen2.5:7b", opener=ok)
+        h = p.check(3)
+        self.assertEqual((h.state, h.model), ("connected", "qwen2.5:7b"))
+        self.assertEqual(OllamaProvider("http://localhost:11434", "mistral", opener=ok).check(3).state, "model_missing")
+        self.assertEqual(OllamaProvider("http://localhost:11434", "llama3.2", opener=lambda r, timeout: Resp({"models": [{"name": "llama3.2:latest"}]})).check(3).state, "connected")
+        def down(req, timeout): raise urllib.error.URLError("refused")
+        self.assertEqual(OllamaProvider("http://localhost:11434", "x", opener=down).check(3).state, "unavailable")
+        def boom(req, timeout): raise http_error(500)
+        self.assertEqual(OllamaProvider("http://localhost:11434", "x", opener=boom).check(3).state, "error")
+        seen = {}
+        def spy(req, timeout):
+            seen["url"], seen["method"] = req.full_url, req.get_method(); return Resp({"models": []})
+        OllamaProvider("http://localhost:11434/", "x", opener=spy).check(3)
+        self.assertEqual((seen["url"], seen["method"]), ("http://localhost:11434/api/tags", "GET"))   # no prompt is sent
+
+    def test_openai_compatible_states_and_no_key_leak(self):
+        url = "https://api.example.com/v1/chat/completions"
+        seen = {}
+        def ok(req, timeout):
+            seen["url"], seen["auth"] = req.full_url, req.headers.get("Authorization"); return Resp({"data": [{"id": "gemini-2.0-flash"}]})
+        h = OpenAICompatibleProvider(url, "gemini-2.0-flash", "secret-key", opener=ok).check(4)
+        self.assertEqual(h.state, "connected")
+        self.assertEqual(seen["url"], "https://api.example.com/v1/models")
+        self.assertNotIn("secret-key", h.message)
+        self.assertEqual(OpenAICompatibleProvider(url, "other", "k", opener=ok).check(4).state, "model_missing")
+        self.assertEqual(OpenAICompatibleProvider(url, "m", "k", opener=lambda r, timeout: (_ for _ in ()).throw(http_error(401))).check(4).state, "error")
+        self.assertEqual(OpenAICompatibleProvider(url, "m", "k", opener=lambda r, timeout: (_ for _ in ()).throw(http_error(404))).check(4).state, "unverified")
+        self.assertEqual(OpenAICompatibleProvider(url, "m", "k", opener=lambda r, timeout: (_ for _ in ()).throw(urllib.error.URLError("x"))).check(4).state, "unavailable")
+
+
 if __name__ == "__main__":
     unittest.main()

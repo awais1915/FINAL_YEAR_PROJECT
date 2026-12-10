@@ -9,6 +9,7 @@ import { api, downloadFile } from '@/lib/api'
 import { fmtDate, label } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
 import { useFlash, type FlashState } from '@/lib/useFlash'
+import { initialParam } from '@/lib/query'
 
 interface App {
   id: number
@@ -36,17 +37,17 @@ interface Placement {
 const COORD_STEPS = ['forwarded', 'under_review', 'shortlisted', 'interview_scheduled', 'offer_received', 'rejected', 'expired']
 
 export function CoordinatorPlacement() {
-  const [tab, setTab] = useState<'placements' | 'applications'>('placements')
+  const [tab, setTab] = useState<'placements' | 'applications'>(() => initialParam('tab', 'placements', ['placements', 'applications'] as const))
   const flash = useFlash()
   return (
     <div className="space-y-6">
       <PageHeader
         icon={<Sparkles className="text-primary dark:text-blue-400" size={24} />}
         title="Placement Workspace"
-        hint="Review applications, record offers and verify placements. An uploaded letter is never treated as a placement."
+        hint="Review applications, record offers and grant final official approval after supervisor verification. An uploaded letter is never treated as a placement."
       />
       <Flash flash={flash} />
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         {(['placements', 'applications'] as const).map((t) => (
           <Button key={t} size="sm" variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>
             {label(t)}
@@ -59,22 +60,22 @@ export function CoordinatorPlacement() {
 }
 
 function Placements({ flash }: { flash: FlashState }) {
-  const [status, setStatus] = useState('offer_uploaded')
-  const [confirmAct, setConfirmAct] = useState<{ id: number; action: 'verify' | 'approve' } | null>(null)
+  const [status, setStatus] = useState(() => initialParam<string>('status', 'verified', ['offer_uploaded', 'verified', 'officially_approved', 'cancelled', '']))
+  const [confirmAct, setConfirmAct] = useState<{ id: number; action: 'approve' } | null>(null)
   const [cancelId, setCancelId] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const { data, error, loading, reload } = useApi<{ items: Placement[] }>(
     `/api/coordinator/placements${status ? `?status=${status}` : ''}`
   )
 
-  async function runAction(id: number, action: 'verify' | 'approve' | 'cancel', note: string | null) {
+  async function runAction(id: number, action: 'approve' | 'cancel', note: string | null) {
     setBusy(true)
     try {
       await api(`/api/coordinator/placements/${id}/${action}`, {
         method: 'POST',
         body: JSON.stringify({ note }),
       })
-      flash.ok(`Placement ${action === 'cancel' ? 'cancelled' : action === 'verify' ? 'verified' : 'approved'}.`)
+      flash.ok(`Placement ${action === 'cancel' ? 'cancelled' : 'approved'}.`)
       setConfirmAct(null)
       setCancelId(null)
       reload()
@@ -93,7 +94,7 @@ function Placements({ flash }: { flash: FlashState }) {
         value={status}
         onChange={(e) => setStatus(e.target.value)}
       >
-        <option value="offer_uploaded">Awaiting verification</option>
+        <option value="offer_uploaded">Awaiting supervisor verification</option>
         <option value="verified">Verified</option>
         <option value="officially_approved">Officially approved</option>
         <option value="cancelled">Cancelled</option>
@@ -131,9 +132,9 @@ function Placements({ flash }: { flash: FlashState }) {
               </Button>
             )}
             {p.status === 'offer_uploaded' && (
-              <Button size="sm" onClick={() => setConfirmAct({ id: p.id, action: 'verify' })}>
-                Verify
-              </Button>
+              <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                Awaiting assigned supervisor verification
+              </span>
             )}
             {p.status === 'verified' && (
               <Button size="sm" onClick={() => setConfirmAct({ id: p.id, action: 'approve' })}>
@@ -151,13 +152,9 @@ function Placements({ flash }: { flash: FlashState }) {
 
       <ConfirmDialog
         open={confirmAct !== null}
-        title={confirmAct?.action === 'verify' ? 'Verify Placement' : 'Officially Approve Placement'}
-        message={
-          confirmAct?.action === 'verify'
-            ? 'Verify this placement? The student will count as placed and weekly logs will open.'
-            : 'Mark this placement as officially approved?'
-        }
-        confirmLabel={confirmAct?.action === 'verify' ? 'Verify Placement' : 'Approve Placement'}
+        title="Officially Approve Placement"
+        message="Mark this placement as officially approved?"
+        confirmLabel="Approve Placement"
         busy={busy}
         onConfirm={() => confirmAct && void runAction(confirmAct.id, confirmAct.action, null)}
         onCancel={() => setConfirmAct(null)}
@@ -178,8 +175,22 @@ function Placements({ flash }: { flash: FlashState }) {
   )
 }
 
+const APP_STATUSES = [
+  'submitted',
+  'forwarded',
+  'under_review',
+  'shortlisted',
+  'interview_scheduled',
+  'offer_received',
+  'offer_accepted',
+  'offer_declined',
+  'rejected',
+  'withdrawn',
+  'expired',
+]
+
 function Applications({ flash }: { flash: FlashState }) {
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useState(() => initialParam<string>('status', '', APP_STATUSES))
   const [page, setPage] = useState(1)
   const [confirmMove, setConfirmMove] = useState<{ app: App; to: string } | null>(null)
   const [offerApp, setOfferApp] = useState<App | null>(null)
@@ -218,19 +229,7 @@ function Applications({ flash }: { flash: FlashState }) {
         }}
       >
         <option value="">All statuses</option>
-        {[
-          'submitted',
-          'forwarded',
-          'under_review',
-          'shortlisted',
-          'interview_scheduled',
-          'offer_received',
-          'offer_accepted',
-          'offer_declined',
-          'rejected',
-          'withdrawn',
-          'expired',
-        ].map((s) => (
+        {APP_STATUSES.map((s) => (
           <option key={s} value={s}>
             {label(s)}
           </option>

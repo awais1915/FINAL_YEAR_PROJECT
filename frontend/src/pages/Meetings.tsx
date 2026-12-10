@@ -1,4 +1,5 @@
 import { CalendarDays, Video } from 'lucide-react'
+import { nowLocalInput } from '@/lib/formValidation'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ConfirmDialog, Modal } from '@/components/Dialog'
@@ -7,12 +8,14 @@ import { Flash, PageHeader, Pill, areaCls, selectCls } from '@/components/common
 import { Button } from '@/components/ui/button'
 import { Card, Input } from '@/components/ui/primitives'
 import { api, downloadFile } from '@/lib/api'
+import { AttendanceButton } from '@/components/AttendanceButton'
 import { useAuth } from '@/lib/auth'
 import { fmtDateTime } from '@/lib/format'
 import { MEETING_KIND, fmtDuration, isOver, type MeetingItem } from '@/lib/meetings'
 import { useApi } from '@/lib/useApi'
 import { useFlash, type FlashState } from '@/lib/useFlash'
 import { useStudents } from '@/lib/useStudents'
+import { hasFlag, initialParam } from '@/lib/query'
 
 const toggleCls = 'flex items-center gap-2 text-sm'
 
@@ -20,10 +23,10 @@ const toggleCls = 'flex items-center gap-2 text-sm'
 export function Meetings() {
   const { user } = useAuth()
   const isSupervisor = user?.role === 'supervisor'
-  const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming')
+  const [tab, setTab] = useState<'upcoming' | 'past'>(() => initialParam('tab', 'upcoming', ['upcoming', 'past'] as const))
   const list = useApi<{ items: MeetingItem[] }>(`/api/meetings?when=${tab}`)
   const flash = useFlash()
-  const [scheduling, setScheduling] = useState(false)
+  const [scheduling, setScheduling] = useState(() => isSupervisor && hasFlag('schedule'))
 
   useEffect(() => {                                    // keep "Live" badges current without a page reload
     if (tab !== 'upcoming') return
@@ -38,7 +41,7 @@ export function Meetings() {
         hint={isSupervisor ? 'Host video meetings with your assigned students. Meetings run inside this system.' : 'Meetings organised by your assigned supervisor. Join from here when the host starts the meeting.'}
         action={isSupervisor ? <Button onClick={() => setScheduling(true)}><Video size={16} /> Schedule meeting</Button> : undefined} />
       <Flash flash={flash} />
-      <div className="flex gap-2" role="tablist">
+      <div className="flex flex-wrap gap-2" role="tablist">
         {(['upcoming', 'past'] as const).map((t) => <Button key={t} size="sm" role="tab" aria-selected={tab === t} variant={tab === t ? 'default' : 'outline'} onClick={() => setTab(t)}>{t === 'upcoming' ? 'Upcoming' : 'History'}</Button>)}
       </div>
       {list.loading && !list.data && <LoadingRows />}
@@ -81,7 +84,8 @@ function MeetingCard({ m, flash, onChanged }: { m: MeetingItem; flash: FlashStat
             <Video size={14} /> {m.is_host ? (live ? 'Join meeting' : 'Start meeting') : live ? 'Join meeting' : 'Open lobby'}
           </Button>)}
         {m.legacy_link && !isOver(m) && <a href={m.legacy_link} target="_blank" rel="noopener noreferrer" className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-600">Open external link</a>}
-        <Button size="sm" variant="outline" onClick={() => downloadFile(`/api/meetings/${m.id}/ics`, `meeting-${m.id}.ics`).catch(flash.fail)}>Add to calendar</Button>
+        {!isOver(m) && <Button size="sm" variant="outline" onClick={() => downloadFile(`/api/meetings/${m.id}/ics`, `meeting-${m.id}.ics`).catch(flash.fail)}>Add to calendar</Button>}
+        {m.is_host && <AttendanceButton meeting={m} />}
         <Button size="sm" variant="outline" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Hide details' : 'Details'}</Button>
         {m.is_host && m.status === 'scheduled' && <>
           <Button size="sm" variant="outline" onClick={() => setResched(true)}>Reschedule</Button>
@@ -135,7 +139,7 @@ function RescheduleModal({ m, flash, onClose, onDone }: { m: MeetingItem; flash:
     <Modal open title="Reschedule meeting" onClose={onClose}>
       <form onSubmit={submit} className="space-y-3 text-sm">
         <label className="block">Title<Input name="title" defaultValue={m.title} required minLength={3} className="mt-1" /></label>
-        <label className="block">New date and time<Input name="when" type="datetime-local" required className="mt-1" /></label>
+        <label className="block">New date and time<Input name="when" type="datetime-local" required min={nowLocalInput()} data-error="Choose a date and time in the future." className="mt-1" /></label>
         <label className="block">Duration (minutes)<Input name="duration" type="number" min={10} max={240} defaultValue={m.duration_min} className="mt-1" /></label>
         <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</Button></div>
       </form>
@@ -172,7 +176,7 @@ function ScheduleModal({ flash, onClose, onDone }: { flash: FlashState; onClose:
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block sm:col-span-2">Title *<Input name="title" required minLength={3} maxLength={200} className="mt-1" placeholder="Weekly check-in" /></label>
           <label className="block">Type<select name="kind" className={`${selectCls} mt-1 w-full`}><option value="introductory">Introductory</option><option value="followup">Follow-up</option><option value="visit">Site visit</option></select></label>
-          <label className="block">Date and time *<Input name="when" type="datetime-local" required className="mt-1" /></label>
+          <label className="block">Date and time *<Input name="when" type="datetime-local" required min={nowLocalInput()} data-error="Choose a date and time in the future." className="mt-1" /></label>
           <label className="block">Duration (minutes)<Input name="duration" type="number" min={10} max={240} defaultValue={30} className="mt-1" /></label>
           {sections.length > 0 && <label className="block">Invite a whole section<select className={`${selectCls} mt-1 w-full`} value={section} onChange={(e) => setSection(e.target.value)}><option value="">None</option>{sections.map((s) => <option key={s} value={s}>Section {s}</option>)}</select></label>}
         </div>

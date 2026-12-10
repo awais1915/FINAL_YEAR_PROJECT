@@ -1,20 +1,19 @@
-import { Mic, MicOff, Video, VideoOff } from 'lucide-react'
+import { Camera, Mic, MicOff, Video, VideoOff } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fmtDateTime } from '@/lib/format'
-import { MEETING_KIND, mediaErrorMessage, type MeetingItem } from '@/lib/meetings'
+import { DARK_OPTION, DARK_SELECT, MEETING_KIND, deviceOptions, mediaErrorMessage, type MeetingItem } from '@/lib/meetings'
 
 export interface PreJoinChoice { mic: boolean; cam: boolean; audioDeviceId?: string; videoDeviceId?: string }
 
 /** Pre-join lobby: permission check, camera preview, microphone level and device selection. The preview is stopped before joining
  *  so the room can take over the devices. */
-export function PreJoin({ meeting, busy, notice, onJoin }: { meeting: MeetingItem; busy: boolean; notice: string | null; onJoin: (c: PreJoinChoice) => void }) {
+export function PreJoin({ meeting, busy, blocked, notice, onJoin }: { meeting: MeetingItem; busy: boolean; blocked?: string | null; notice: string | null; onJoin: (c: PreJoinChoice) => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const [mic, setMic] = useState(true)
   const [cam, setCam] = useState(true)
   const [problem, setProblem] = useState<string | null>(null)
-  const [mics, setMics] = useState<MediaDeviceInfo[]>([])
-  const [cams, setCams] = useState<MediaDeviceInfo[]>([])
+  const [devs, setDevs] = useState<MediaDeviceInfo[]>([])
   const [micId, setMicId] = useState('')
   const [camId, setCamId] = useState('')
   const [level, setLevel] = useState(0)
@@ -36,13 +35,30 @@ export function PreJoin({ meeting, busy, notice, onJoin }: { meeting: MeetingIte
       streamRef.current = s
       setProblem(null)
       if (videoRef.current) videoRef.current.srcObject = s
-      const devs = await navigator.mediaDevices.enumerateDevices()       // labels are available only after permission
-      setMics(devs.filter((d) => d.kind === 'audioinput'))
-      setCams(devs.filter((d) => d.kind === 'videoinput'))
+      setDevs(await navigator.mediaDevices.enumerateDevices())          // labels are available only after permission
     } catch (e) {
+      const name = e instanceof DOMException ? e.name : ''
+      // A chosen device was unplugged or is no longer valid: go back to the system default instead of showing an error.
+      if ((name === 'OverconstrainedError' || name === 'NotFoundError') && (audioId || videoId)) {
+        if (audioId) setMicId('')
+        if (videoId) setCamId('')
+        return
+      }
       setProblem(mediaErrorMessage(e))
     }
   }, [stop])
+
+  useEffect(() => {                                                          // headset plugged in / webcam removed
+    const md = navigator.mediaDevices
+    if (!md?.addEventListener) return
+    const onChange = () => { void md.enumerateDevices().then((list) => {
+      setDevs(list)
+      setMicId((id) => (id && !list.some((d) => d.deviceId === id) ? '' : id))
+      setCamId((id) => (id && !list.some((d) => d.deviceId === id) ? '' : id))
+    }).catch(() => undefined) }
+    md.addEventListener('devicechange', onChange)
+    return () => md.removeEventListener('devicechange', onChange)
+  }, [])
 
   useEffect(() => {
     void start(mic, cam, micId, camId)
@@ -65,7 +81,10 @@ export function PreJoin({ meeting, busy, notice, onJoin }: { meeting: MeetingIte
     return () => { clearInterval(timer); void ctx.close() }
   }, [mic, micId, problem])
 
-  const sel = 'h-10 w-full rounded-xl border border-white/10 bg-white/5 px-3 text-sm text-white outline-none focus:border-blue-500'
+  const micOpts = deviceOptions(devs, 'audioinput', 'Microphone')
+  const camOpts = deviceOptions(devs, 'videoinput', 'Camera')
+  const hasMic = devs.some((d) => d.kind === 'audioinput')
+  const hasCam = devs.some((d) => d.kind === 'videoinput')
   return (
     <div className="mx-auto grid w-full max-w-5xl gap-6 p-4 md:grid-cols-[1.3fr_1fr] md:p-8">
       <div className="space-y-3">
@@ -85,13 +104,29 @@ export function PreJoin({ meeting, busy, notice, onJoin }: { meeting: MeetingIte
       <div className="space-y-4 text-slate-100">
         <div><h1 className="text-xl font-bold">{meeting.title}</h1>
           <p className="text-xs text-slate-400">{MEETING_KIND[meeting.kind] ?? meeting.kind} · {fmtDateTime(meeting.scheduled_at)} · {meeting.duration_min} min{meeting.host ? ` · Host: ${meeting.host.name}` : ''}</p></div>
-        {mics.length > 0 && mic && <label className="block text-xs text-slate-400">Microphone<select className={`${sel} mt-1`} value={micId} onChange={(e) => setMicId(e.target.value)}><option value="">Default</option>{mics.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}</select></label>}
-        {cams.length > 0 && cam && <label className="block text-xs text-slate-400">Camera<select className={`${sel} mt-1`} value={camId} onChange={(e) => setCamId(e.target.value)}><option value="">Default</option>{cams.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}</select></label>}
+        {(hasMic || hasCam) && (
+          <div className="space-y-3 rounded-2xl bg-white/[0.04] p-3 ring-1 ring-white/10">
+            {hasMic && (
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-300"><Mic size={13} /> Microphone</span>
+                <select aria-label="Microphone" className={DARK_SELECT} value={micId} disabled={!mic} onChange={(e) => setMicId(e.target.value)}>
+                  {micOpts.map((o) => <option key={o.value || 'default'} value={o.value} className={DARK_OPTION}>{o.label}</option>)}
+                </select>
+              </label>)}
+            {hasCam && (
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-300"><Camera size={13} /> Camera</span>
+                <select aria-label="Camera" className={DARK_SELECT} value={camId} disabled={!cam} onChange={(e) => setCamId(e.target.value)}>
+                  {camOpts.map((o) => <option key={o.value || 'default'} value={o.value} className={DARK_OPTION}>{o.label}</option>)}
+                </select>
+              </label>)}
+            {(!mic || !cam) && <p className="text-[11px] text-slate-500">Turn a device on to change it.</p>}
+          </div>)}
         {notice && <p role="status" className="rounded-xl bg-blue-500/10 p-3 text-xs text-blue-200">{notice}</p>}
-        <button disabled={busy}
+        <button disabled={busy || !!blocked}
           onClick={() => { stop(); onJoin({ mic: mic && !problem, cam: cam && !problem, audioDeviceId: micId || undefined, videoDeviceId: camId || undefined }) }}
           className={`h-12 w-full rounded-xl text-sm font-semibold text-white disabled:opacity-50 ${meeting.is_host ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-blue-600 hover:bg-blue-500'}`}>
-          {busy ? 'Please wait…' : meeting.is_host ? (meeting.status === 'live' ? 'Join meeting' : 'Start meeting') : meeting.waiting_room ? 'Ask to join' : 'Join meeting'}
+          {busy ? 'Please wait…' : blocked ? blocked : meeting.is_host ? (meeting.status === 'live' ? 'Join meeting' : 'Start meeting') : meeting.waiting_room ? 'Ask to join' : 'Join meeting'}
         </button>
         <p className="text-[11px] text-slate-500">Nothing is recorded. Camera and microphone are released when you leave.</p>
       </div>

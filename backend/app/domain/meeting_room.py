@@ -82,6 +82,20 @@ def decide_join(*, is_host: bool, is_invited: bool, participant_status: str | No
     return JoinDecision("allow", "open", "Joined.")
 
 
+def decide_coordinator_join(*, meeting_status: str, participant_status: str | None) -> JoinDecision:
+    """The Coordinator may join ANY live meeting of any section (optional oversight; never auto-invited).
+    Not subject to the waiting room or the lock, but a host can still remove the Coordinator for that meeting."""
+    if meeting_status == "cancelled":
+        return JoinDecision("deny", "cancelled", "This meeting was cancelled.")
+    if meeting_status == "ended":
+        return JoinDecision("deny", "ended", "This meeting has ended.")
+    if participant_status == "removed":
+        return JoinDecision("deny", "removed", "The host removed you from this meeting.")
+    if meeting_status != "live":
+        return JoinDecision("deny", "not_started", "The supervisor has not started this meeting yet.")
+    return JoinDecision("allow", "coordinator", "Coordinator access.")
+
+
 def livekit_permissions(*, is_host: bool, allow_screen_share: bool) -> dict:
     """What the media server lets this person publish. Students may be restricted from sharing their screen."""
     sources = ["microphone", "camera"]

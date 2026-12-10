@@ -9,7 +9,8 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from app.validation import TRIMMED
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,8 +19,9 @@ from app.audit import audit
 from app.db import get_db
 from app.deps import require_roles
 from app.domain.allocation import Sup, Unit, plan_allocation
+from app.domain.analytics import placement_state
 from app.domain.sectioning import Candidate, ExistingSection, PlanError, plan_rebalance, plan_sections
-from app.models import (AcademicSession, Batch, Registration, Role, Section, SectionMove, StudentProfile, SupervisorAssignment, SupervisorProfile, User)
+from app.models import (AcademicSession, Application, AuditLog, Batch, CVDocument, Offer, Opportunity, Placement, Registration, Role, Section, SectionMove, StudentProfile, SupervisorAssignment, SupervisorProfile, User)
 from app.routers.registration import active_session
 
 router = APIRouter(prefix="/api/coordinator", tags=["academics"])
@@ -61,12 +63,14 @@ def _candidates(db: Session, session_id: int, batch_ids: list[int] | None, lock:
 
 # ------------------------------------------------------------------ batches
 class BatchIn(BaseModel):
+    model_config = TRIMMED
     name: str = Field(min_length=2, max_length=60)
     term: str | None = Field(None, max_length=30)
     year: int | None = Field(None, ge=2000, le=2100)
 
 
 class BatchPatch(BaseModel):
+    model_config = TRIMMED
     name: str | None = Field(None, min_length=2, max_length=60)
     term: str | None = Field(None, max_length=30)
     year: int | None = Field(None, ge=2000, le=2100)
@@ -74,14 +78,21 @@ class BatchPatch(BaseModel):
 
 
 def _batch_out(db: Session, b: Batch, session_id: int | None) -> dict:
-    regs = select(Registration.id, Registration.section_id).where(Registration.batch_id == b.id)
+    regs = select(Registration.id, Registration.section_id, StudentProfile.academic_cohort).join(
+        StudentProfile, StudentProfile.user_id == Registration.student_id
+    ).where(Registration.batch_id == b.id)
     if session_id:
         regs = regs.where(Registration.session_id == session_id)
     rows = db.execute(regs).all()
     open_regs = set(db.scalars(select(SupervisorAssignment.registration_id).where(SupervisorAssignment.ended_at.is_(None))))
+    cohorts: dict[str, int] = {}
+    for _, _, coh in rows:
+        key = coh or "Unspecified"
+        cohorts[key] = cohorts.get(key, 0) + 1
     return {"id": b.id, "name": b.name, "term": b.term, "year": b.year, "is_active": b.is_active, "students": len(rows),
-            "unsectioned": sum(1 for _, s in rows if s is None), "unassigned": sum(1 for r, _ in rows if r not in open_regs),
-            "sections": db.scalar(select(func.count()).select_from(Section).where(Section.batch_id == b.id)) or 0}
+            "unsectioned": sum(1 for _, s, _ in rows if s is None), "unassigned": sum(1 for r, _, _ in rows if r not in open_regs),
+            "sections": db.scalar(select(func.count()).select_from(Section).where(Section.batch_id == b.id)) or 0,
+            "cohorts": cohorts}
 
 
 @router.get("/batches")
@@ -125,30 +136,145 @@ def edit_batch(bid: int, data: BatchPatch, user: User = Depends(coord), db: Sess
 def batch_students(bid: int, user: User = Depends(coord), db: Session = Depends(get_db)):
     if db.get(Batch, bid) is None:
         raise HTTPException(404, "Batch not found")
-    rows = db.execute(select(Registration.id, StudentProfile.user_id, StudentProfile.reg_no, User.full_name, Section.name)
-                      .join(StudentProfile, StudentProfile.user_id == Registration.student_id).join(User, User.id == StudentProfile.user_id)
-                      .outerjoin(Section, Section.id == Registration.section_id).where(Registration.batch_id == bid).order_by(StudentProfile.reg_no)).all()
-    return {"items": [{"registration_id": r, "student_id": s, "reg_no": g, "name": n, "section": sec} for r, s, g, n, sec in rows]}
+    rows = db.execute(
+        select(
+            Registration.id,
+            StudentProfile.user_id,
+            StudentProfile.reg_no,
+            StudentProfile.academic_cohort,
+            StudentProfile.semester,
+            StudentProfile.cgpa,
+            User.full_name,
+            User.email,
+            Section.id,
+            Section.name,
+            Registration.status,
+        )
+        .join(StudentProfile, StudentProfile.user_id == Registration.student_id)
+        .join(User, User.id == StudentProfile.user_id)
+        .outerjoin(Section, Section.id == Registration.section_id)
+        .where(Registration.batch_id == bid)
+        .order_by(StudentProfile.reg_no)
+    ).all()
+    sup_map = dict(
+        db.execute(
+            select(SupervisorAssignment.registration_id, User.full_name)
+            .join(User, User.id == SupervisorAssignment.supervisor_id)
+            .where(SupervisorAssignment.ended_at.is_(None))
+        ).all()
+    )
+    return {
+        "items": [
+            {
+                "registration_id": r,
+                "student_id": s,
+                "reg_no": g,
+                "academic_cohort": c,
+                "semester": sem,
+                "cgpa": float(cgpa) if cgpa is not None else None,
+                "name": n,
+                "email": em,
+                "section_id": sec_id,
+                "section": sec,
+                "supervisor": sup_map.get(r),
+                "stage": st,
+            }
+            for r, s, g, c, sem, cgpa, n, em, sec_id, sec, st in rows
+        ]
+    }
+
+
+@router.delete("/batches/{bid}")
+def delete_batch(bid: int, reassign_to_batch_id: int | None = Query(None), user: User = Depends(coord), db: Session = Depends(get_db)):
+    b = db.get(Batch, bid)
+    if b is None:
+        raise HTTPException(404, "Batch not found")
+    if reassign_to_batch_id is not None:
+        if reassign_to_batch_id == bid:
+            raise HTTPException(422, "Choose a different internship batch to reassign dependencies to.")
+        if db.get(Batch, reassign_to_batch_id) is None:
+            raise HTTPException(404, "Target internship batch not found.")
+    regs = list(db.scalars(select(Registration).where(Registration.batch_id == bid)))
+    secs = list(db.scalars(select(Section).where(Section.batch_id == bid)))
+    if (regs or secs) and reassign_to_batch_id is None:
+        raise HTTPException(409, f"Batch '{b.name}' still has {len(regs)} student(s) and {len(secs)} section(s). Reassign them to another batch first.")
+    if reassign_to_batch_id is not None:
+        target_sups = set(db.scalars(select(Section.supervisor_id).where(Section.batch_id == reassign_to_batch_id, Section.supervisor_id.isnot(None))))
+        for s in secs:
+            if s.supervisor_id and s.supervisor_id in target_sups:
+                raise HTTPException(409, f"Cannot reassign section '{s.name}' because its supervisor already supervises a section in the target batch.")
+            if s.supervisor_id:
+                target_sups.add(s.supervisor_id)
+        for s in secs:
+            s.batch_id = reassign_to_batch_id
+        for r in regs:
+            r.batch_id = reassign_to_batch_id
+        db.flush()
+    bname = b.name
+    audit(db, user, "batch.delete", "batch", bid, {"name": bname, "reassigned_to": reassign_to_batch_id, "students": len(regs), "sections": len(secs)})
+    db.delete(b)
+    db.commit()
+    return {"ok": True, "reassigned_students": len(regs), "reassigned_sections": len(secs)}
 
 
 # ------------------------------------------------------------------ sections
 class SectionIn(BaseModel):
+    model_config = TRIMMED
     name: str = Field(min_length=1, max_length=60)
     batch_id: int | None = None
+    supervisor_id: int | None = None
     capacity: int | None = Field(None, ge=1, le=500)
 
 
 class SectionPatch(BaseModel):
+    model_config = TRIMMED
     name: str | None = Field(None, min_length=1, max_length=60)
+    batch_id: int | None = None
+    supervisor_id: int | None = None
     capacity: int | None = Field(None, ge=1, le=500)
+
+
+def _check_section_supervisor_uniqueness(db: Session, batch_id: int | None, supervisor_id: int | None, exclude_section_id: int | None = None) -> User | None:
+    if supervisor_id is None:
+        return None
+    sp = db.get(SupervisorProfile, supervisor_id)
+    u = db.get(User, supervisor_id)
+    if sp is None or u is None or not u.is_active:
+        raise HTTPException(404, "Supervisor not found")
+    if batch_id is not None:
+        stmt = select(Section).where(Section.batch_id == batch_id, Section.supervisor_id == supervisor_id)
+        if exclude_section_id is not None:
+            stmt = stmt.where(Section.id != exclude_section_id)
+        clash = db.scalar(stmt)
+        if clash is not None:
+            b = db.get(Batch, batch_id)
+            bname = b.name if b else f"#{batch_id}"
+            raise HTTPException(409, f"{u.full_name} is already assigned to section '{clash.name}' in internship batch '{bname}'. A supervisor can only be assigned to one section per internship batch.")
+    return u
 
 
 def _section_out(db: Session, s: Section, size: int, batch_names: dict) -> dict:
     sups = db.execute(select(User.id, User.full_name, func.count(SupervisorAssignment.id)).join(SupervisorAssignment, SupervisorAssignment.supervisor_id == User.id)
                       .join(Registration, Registration.id == SupervisorAssignment.registration_id)
                       .where(Registration.section_id == s.id, SupervisorAssignment.ended_at.is_(None)).group_by(User.id, User.full_name)).all()
-    return {"id": s.id, "name": s.name, "batch_id": s.batch_id, "batch_name": batch_names.get(s.batch_id), "capacity": s.capacity, "size": size,
-            "supervisors": [{"id": i, "name": n, "students": c} for i, n, c in sups]}
+    direct_sup = db.get(User, s.supervisor_id) if s.supervisor_id else None
+    cohorts_rows = db.execute(select(StudentProfile.academic_cohort, func.count()).join(Registration, Registration.student_id == StudentProfile.user_id)
+                              .where(Registration.section_id == s.id).group_by(StudentProfile.academic_cohort)).all()
+    sup_list = [{"id": i, "name": n, "students": c} for i, n, c in sups]
+    if direct_sup and all(x["id"] != direct_sup.id for x in sup_list):
+        sup_list.insert(0, {"id": direct_sup.id, "name": direct_sup.full_name, "students": size})
+    return {
+        "id": s.id,
+        "name": s.name,
+        "batch_id": s.batch_id,
+        "batch_name": batch_names.get(s.batch_id),
+        "supervisor_id": s.supervisor_id if s.supervisor_id else (sup_list[0]["id"] if len(sup_list) == 1 else None),
+        "supervisor_name": direct_sup.full_name if direct_sup else (sup_list[0]["name"] if len(sup_list) == 1 else None),
+        "capacity": s.capacity,
+        "size": size,
+        "cohorts": {(c or "Unspecified"): cnt for c, cnt in cohorts_rows},
+        "supervisors": sup_list,
+    }
 
 
 @router.get("/sections")
@@ -168,14 +294,16 @@ def create_section(data: SectionIn, user: User = Depends(coord), db: Session = D
     session = active_session(db)
     if data.batch_id is not None and db.get(Batch, data.batch_id) is None:
         raise HTTPException(404, "Batch not found")
-    s = Section(session_id=session.id, name=" ".join(data.name.split()), batch_id=data.batch_id, capacity=data.capacity)
+    _check_section_supervisor_uniqueness(db, data.batch_id, data.supervisor_id)
+    s = Section(session_id=session.id, name=" ".join(data.name.split()), batch_id=data.batch_id,
+                supervisor_id=data.supervisor_id, capacity=data.capacity)
     db.add(s)
     try:
         db.flush()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "A section with this name already exists in the session.")
-    audit(db, user, "section.create", "section", s.id, {"name": s.name, "batch_id": s.batch_id, "capacity": s.capacity})
+        raise HTTPException(409, "A section with this name already exists in the session (or supervisor already assigned in this batch).")
+    audit(db, user, "section.create", "section", s.id, {"name": s.name, "batch_id": s.batch_id, "supervisor_id": s.supervisor_id, "capacity": s.capacity})
     db.commit()
     return {"id": s.id}
 
@@ -186,6 +314,11 @@ def edit_section(sid: int, data: SectionPatch, user: User = Depends(coord), db: 
     changes = data.model_dump(exclude_unset=True)
     if changes.get("capacity") is not None and changes["capacity"] < _section_sizes(db, s.session_id).get(s.id, 0):
         raise HTTPException(409, "Capacity cannot be lower than the number of students already in the section.")
+    if "batch_id" in changes and changes["batch_id"] is not None and db.get(Batch, changes["batch_id"]) is None:
+        raise HTTPException(404, "Batch not found")
+    new_batch_id = changes.get("batch_id", s.batch_id)
+    new_sup_id = changes.get("supervisor_id", s.supervisor_id)
+    _check_section_supervisor_uniqueness(db, new_batch_id, new_sup_id, exclude_section_id=s.id)
     if "name" in changes and changes["name"]:
         changes["name"] = " ".join(changes["name"].split())
     for k, v in changes.items():
@@ -194,33 +327,103 @@ def edit_section(sid: int, data: SectionPatch, user: User = Depends(coord), db: 
         db.flush()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "A section with this name already exists in the session.")
+        raise HTTPException(409, "A section with this name already exists in the session (or supervisor already assigned in this batch).")
+    if "supervisor_id" in changes and s.supervisor_id is not None:
+        for reg in db.scalars(select(Registration).where(Registration.section_id == s.id).with_for_update()):
+            _assign_regs(db, user, reg, s.supervisor_id, f"assigned to section '{s.name}'", "manual")
     audit(db, user, "section.update", "section", s.id, changes)
     db.commit()
     return {"ok": True}
 
 
 @router.delete("/sections/{sid}")
-def delete_section(sid: int, user: User = Depends(coord), db: Session = Depends(get_db)):
+def delete_section(sid: int, reassign_to_section_id: int | None = Query(None), user: User = Depends(coord), db: Session = Depends(get_db)):
     s = _get_section(db, sid, lock=True)
-    if _section_sizes(db, s.session_id).get(s.id, 0):
-        raise HTTPException(409, "Only empty sections can be deleted. Move or merge the students first.")
-    audit(db, user, "section.delete", "section", s.id, {"name": s.name})
+    size = _section_sizes(db, s.session_id).get(s.id, 0)
+    if size and reassign_to_section_id is None:
+        raise HTTPException(409, f"Section '{s.name}' still has {size} student(s). Reassign or move the students first.")
+    if size and reassign_to_section_id is not None:
+        if reassign_to_section_id == sid:
+            raise HTTPException(422, "Choose a different section to reassign students to.")
+        dst = _get_section(db, reassign_to_section_id, lock=True)
+        dst_size = _section_sizes(db, s.session_id).get(dst.id, 0)
+        if dst.capacity is not None and dst_size + size > dst.capacity:
+            raise HTTPException(409, f"Target section '{dst.name}' cannot fit {size} additional student(s) (capacity {dst.capacity}).")
+        for reg in db.scalars(select(Registration).where(Registration.section_id == s.id).with_for_update()):
+            _move(db, user, reg, dst.id, f"reassigned before deleting section '{s.name}'")
+            if dst.supervisor_id:
+                _assign_regs(db, user, reg, dst.supervisor_id, f"moved to section '{dst.name}'", "manual")
+        db.flush()
+    audit(db, user, "section.delete", "section", s.id, {"name": s.name, "reassigned_to": reassign_to_section_id, "students": size})
     db.delete(s)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "reassigned_students": size}
 
 
 @router.get("/sections/{sid}/students")
 def section_students(sid: int, user: User = Depends(coord), db: Session = Depends(get_db)):
-    _get_section(db, sid)
-    rows = db.execute(select(Registration.id, StudentProfile.user_id, StudentProfile.reg_no, User.full_name, Batch.name)
-                      .join(StudentProfile, StudentProfile.user_id == Registration.student_id).join(User, User.id == StudentProfile.user_id)
-                      .outerjoin(Batch, Batch.id == Registration.batch_id).where(Registration.section_id == sid).order_by(StudentProfile.reg_no)).all()
-    return {"items": [{"registration_id": r, "student_id": s, "reg_no": g, "name": n, "batch": b} for r, s, g, n, b in rows]}
+    s = _get_section(db, sid)
+    sup = db.get(User, s.supervisor_id) if s.supervisor_id else None
+    sup_prof = db.get(SupervisorProfile, s.supervisor_id) if s.supervisor_id else None
+    rows = db.execute(
+        select(
+            Registration.id,
+            StudentProfile.user_id,
+            StudentProfile.reg_no,
+            StudentProfile.academic_cohort,
+            StudentProfile.semester,
+            StudentProfile.cgpa,
+            User.full_name,
+            User.email,
+            Batch.name,
+            Registration.status,
+        )
+        .join(StudentProfile, StudentProfile.user_id == Registration.student_id)
+        .join(User, User.id == StudentProfile.user_id)
+        .outerjoin(Batch, Batch.id == Registration.batch_id)
+        .where(Registration.section_id == sid)
+        .order_by(StudentProfile.reg_no)
+    ).all()
+    sup_map = dict(
+        db.execute(
+            select(SupervisorAssignment.registration_id, User.full_name)
+            .join(User, User.id == SupervisorAssignment.supervisor_id)
+            .where(SupervisorAssignment.ended_at.is_(None))
+        ).all()
+    )
+    return {
+        "supervisor": None
+        if sup is None
+        else {
+            "id": sup.id,
+            "name": sup.full_name,
+            "email": sup.email,
+            "designation": sup_prof.designation if sup_prof else None,
+            "phone": sup_prof.phone if sup_prof else None,
+            "department": sup_prof.department if sup_prof else None,
+            "max_students": sup_prof.max_students if sup_prof else None,
+        },
+        "items": [
+            {
+                "registration_id": r,
+                "student_id": st_id,
+                "reg_no": g,
+                "academic_cohort": c,
+                "semester": sem,
+                "cgpa": float(cgpa) if cgpa is not None else None,
+                "name": n,
+                "email": em,
+                "batch": b,
+                "supervisor": sup_map.get(r) or (sup.full_name if sup else None),
+                "stage": st,
+            }
+            for r, st_id, g, c, sem, cgpa, n, em, b, st in rows
+        ],
+    }
 
 
 class MoveIn(BaseModel):
+    model_config = TRIMMED
     registration_ids: list[int] = Field(min_length=1, max_length=500)
     to_section_id: int | None = None  # None = remove from any section
     reason: str | None = Field(None, max_length=200)
@@ -243,11 +446,14 @@ def move_students(data: MoveIn, user: User = Depends(coord), db: Session = Depen
             raise HTTPException(409, "This section is reserved for one batch. Confirm the override to place students from another batch.")
     for r in regs:
         _move(db, user, r, target.id if target else None, data.reason)
+        if target and target.supervisor_id:
+            _assign_regs(db, user, r, target.supervisor_id, f"assigned via section '{target.name}'", "manual")
     db.commit()
     return {"moved": len(regs)}
 
 
 class MergeIn(BaseModel):
+    model_config = TRIMMED
     into_section_id: int
     reason: str | None = Field(None, max_length=200)
 
@@ -412,18 +618,63 @@ def _supervisors(db: Session) -> list[Sup]:
 
 
 @router.get("/supervisors")
-def list_supervisors(user: User = Depends(coord), db: Session = Depends(get_db)):
+def list_supervisors(q: str = Query("", max_length=100), batch_id: int | None = None,
+                     user: User = Depends(coord), db: Session = Depends(get_db)):
     loads = _loads(db)
-    rows = db.execute(select(User.id, User.full_name, User.email, SupervisorProfile.designation, SupervisorProfile.max_students)
-                      .join(SupervisorProfile, SupervisorProfile.user_id == User.id).where(User.is_active.is_(True)).order_by(User.full_name)).all()
-    secs = db.execute(select(SupervisorAssignment.supervisor_id, Section.id, Section.name, func.count())
+    stmt = (select(User.id, User.full_name, User.email, SupervisorProfile.department, SupervisorProfile.designation,
+                   SupervisorProfile.phone, SupervisorProfile.max_students)
+            .join(SupervisorProfile, SupervisorProfile.user_id == User.id)
+            .where(User.is_active.is_(True)))
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(User.full_name.ilike(like), User.email.ilike(like)))
+    rows = db.execute(stmt.order_by(User.full_name)).all()
+    batch_names = {b.id: b.name for b in db.scalars(select(Batch))}
+    sec_sizes = dict(db.execute(select(Registration.section_id, func.count()).where(Registration.section_id.isnot(None)).group_by(Registration.section_id)).all())
+
+    # Collect sections linked either directly via Section.supervisor_id or via active student assignments
+    by_sup_sec: dict[int, dict[int, dict]] = {}
+    for s in db.scalars(select(Section).order_by(Section.name)):
+        if s.supervisor_id:
+            by_sup_sec.setdefault(s.supervisor_id, {})[s.id] = {
+                "section_id": s.id, "name": s.name, "batch_id": s.batch_id,
+                "batch_name": batch_names.get(s.batch_id), "students": sec_sizes.get(s.id, 0),
+            }
+    secs = db.execute(select(SupervisorAssignment.supervisor_id, Section.id, Section.name, Section.batch_id, func.count())
                       .join(Registration, Registration.id == SupervisorAssignment.registration_id).join(Section, Section.id == Registration.section_id)
-                      .where(SupervisorAssignment.ended_at.is_(None)).group_by(SupervisorAssignment.supervisor_id, Section.id, Section.name)).all()
-    by_sup: dict[int, list] = {}
-    for sup, sid, sname, c in secs:
-        by_sup.setdefault(sup, []).append({"section_id": sid, "name": sname, "students": c})
-    return {"items": [{"id": i, "name": n, "email": e, "designation": d, "max_students": cap, "assigned": loads.get(i, 0),
-                       "remaining": None if cap is None else cap - loads.get(i, 0), "sections": by_sup.get(i, [])} for i, n, e, d, cap in rows]}
+                      .where(SupervisorAssignment.ended_at.is_(None)).group_by(SupervisorAssignment.supervisor_id, Section.id, Section.name, Section.batch_id)).all()
+    for sup, sid, sname, sbid, c in secs:
+        by_sup_sec.setdefault(sup, {})[sid] = {
+            "section_id": sid, "name": sname, "batch_id": sbid,
+            "batch_name": batch_names.get(sbid), "students": c,
+        }
+
+    # Also track batches from assigned students even when unsectioned
+    sup_batches_rows = db.execute(select(SupervisorAssignment.supervisor_id, Registration.batch_id)
+                                  .join(Registration, Registration.id == SupervisorAssignment.registration_id)
+                                  .where(SupervisorAssignment.ended_at.is_(None), Registration.batch_id.isnot(None)).distinct()).all()
+    by_sup_batches: dict[int, set[int]] = {}
+    for sup, bid in sup_batches_rows:
+        by_sup_batches.setdefault(sup, set()).add(bid)
+    for sup, sec_map in by_sup_sec.items():
+        for sec_info in sec_map.values():
+            if sec_info["batch_id"]:
+                by_sup_batches.setdefault(sup, set()).add(sec_info["batch_id"])
+
+    items = []
+    for i, n, e, dept, d, phone, cap in rows:
+        sup_secs = list(by_sup_sec.get(i, {}).values())
+        sup_bids = sorted(by_sup_batches.get(i, set()))
+        if batch_id is not None and batch_id not in sup_bids:
+            continue
+        items.append({
+            "id": i, "name": n, "email": e, "department": dept, "designation": d, "phone": phone,
+            "max_students": cap, "assigned": loads.get(i, 0),
+            "remaining": None if cap is None else cap - loads.get(i, 0),
+            "batches": [{"id": bid, "name": batch_names.get(bid, f"#{bid}")} for bid in sup_bids],
+            "sections": sup_secs,
+        })
+    return {"items": items}
 
 
 @router.get("/supervisors/{sid}")
@@ -432,12 +683,125 @@ def supervisor_detail(sid: int, user: User = Depends(coord), db: Session = Depen
     u = db.get(User, sid)
     if sp is None or u is None:
         raise HTTPException(404, "Supervisor not found")
-    rows = db.execute(select(StudentProfile.user_id, StudentProfile.reg_no, User.full_name, Section.name, Batch.name)
+    batch_names = {b.id: b.name for b in db.scalars(select(Batch))}
+    sec_sizes = dict(db.execute(select(Registration.section_id, func.count()).where(Registration.section_id.isnot(None)).group_by(Registration.section_id)).all())
+    sec_map: dict[int, dict] = {}
+    for s in db.scalars(select(Section).where(Section.supervisor_id == sid).order_by(Section.name)):
+        sec_map[s.id] = {"section_id": s.id, "name": s.name, "batch_id": s.batch_id, "batch_name": batch_names.get(s.batch_id), "students": sec_sizes.get(s.id, 0)}
+
+    rows = db.execute(select(Registration.id, StudentProfile.user_id, StudentProfile.reg_no, StudentProfile.academic_cohort,
+                             StudentProfile.semester, StudentProfile.cgpa, User.full_name, User.email,
+                             Section.id, Section.name, Batch.id, Batch.name, Placement.status)
                       .join(Registration, Registration.student_id == StudentProfile.user_id).join(User, User.id == StudentProfile.user_id)
                       .join(SupervisorAssignment, (SupervisorAssignment.registration_id == Registration.id) & SupervisorAssignment.ended_at.is_(None) & (SupervisorAssignment.supervisor_id == sid))
-                      .outerjoin(Section, Section.id == Registration.section_id).outerjoin(Batch, Batch.id == Registration.batch_id).order_by(StudentProfile.reg_no)).all()
-    return {"id": sid, "name": u.full_name, "email": u.email, "designation": sp.designation, "max_students": sp.max_students, "assigned": len(rows),
-            "students": [{"student_id": i, "reg_no": r, "name": n, "section": s, "batch": b} for i, r, n, s, b in rows]}
+                      .outerjoin(Section, Section.id == Registration.section_id).outerjoin(Batch, Batch.id == Registration.batch_id)
+                      .outerjoin(Placement, (Placement.student_id == StudentProfile.user_id) & (Placement.status != "cancelled"))
+                      .order_by(StudentProfile.reg_no)).all()
+    batch_ids: set[int] = {s["batch_id"] for s in sec_map.values() if s["batch_id"]}
+    students = []
+    for rid, uid, r, cohort, sem, cgpa, n, em, sec_id, sec_name, bid, bname, pstat in rows:
+        if bid:
+            batch_ids.add(bid)
+        if sec_id and sec_id not in sec_map:
+            sec_map[sec_id] = {"section_id": sec_id, "name": sec_name, "batch_id": bid, "batch_name": bname, "students": sec_sizes.get(sec_id, 0)}
+        students.append({
+            "registration_id": rid, "student_id": uid, "reg_no": r, "name": n, "email": em,
+            "academic_cohort": cohort, "semester": sem, "cgpa": float(cgpa) if cgpa is not None else None,
+            "section_id": sec_id, "section": sec_name, "batch_id": bid, "batch": bname,
+            "placement_state": placement_state(pstat),
+        })
+    return {
+        "id": sid, "name": u.full_name, "email": u.email, "department": sp.department,
+        "designation": sp.designation, "phone": sp.phone, "max_students": sp.max_students,
+        "assigned": len(students),
+        "batches": [{"id": b, "name": batch_names.get(b, f"#{b}")} for b in sorted(batch_ids)],
+        "sections": list(sec_map.values()),
+        "students": students,
+    }
+
+
+class SupervisorPatch(BaseModel):
+    full_name: str | None = Field(None, min_length=3, max_length=150)
+    email: str | None = Field(None, pattern=r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+    department: str | None = Field(None, min_length=2, max_length=100)
+    designation: str | None = Field(None, max_length=100)
+    phone: str | None = Field(None, max_length=30)
+    max_students: int | None = Field(None, ge=1, le=500)
+
+
+@router.patch("/supervisors/{sid}")
+def edit_supervisor(sid: int, data: SupervisorPatch, user: User = Depends(coord), db: Session = Depends(get_db)):
+    sp = db.get(SupervisorProfile, sid)
+    u = db.get(User, sid)
+    if sp is None or u is None:
+        raise HTTPException(404, "Supervisor not found")
+    changes = data.model_dump(exclude_unset=True)
+    if "email" in changes and changes["email"]:
+        em = changes["email"].strip().lower()
+        if db.scalar(select(User.id).where(func.lower(User.email) == em, User.id != sid)):
+            raise HTTPException(409, "Another user already uses this email address.")
+        u.email = em
+    if "full_name" in changes and changes["full_name"]:
+        u.full_name = changes["full_name"].strip()
+    if "max_students" in changes:
+        load = _loads(db).get(sid, 0)
+        if changes["max_students"] is not None and changes["max_students"] < load:
+            raise HTTPException(409, f"This supervisor already supervises {load} students. Reassign some first or choose a higher capacity.")
+        sp.max_students = changes["max_students"]
+    for k in ("department", "designation", "phone"):
+        if k in changes:
+            setattr(sp, k, (changes[k] or "").strip() or None if k != "department" else (changes[k] or "Software Engineering").strip())
+    audit(db, user, "supervisor.update", "user", sid, changes)
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/supervisors/{sid}")
+def delete_supervisor(sid: int, reassign_to_supervisor_id: int | None = Query(None),
+                      user: User = Depends(coord), db: Session = Depends(get_db)):
+    sp = db.get(SupervisorProfile, sid)
+    u = db.get(User, sid)
+    if sp is None or u is None:
+        raise HTTPException(404, "Supervisor not found")
+    open_asns = list(db.scalars(select(SupervisorAssignment).where(SupervisorAssignment.supervisor_id == sid, SupervisorAssignment.ended_at.is_(None)).with_for_update()))
+    secs = list(db.scalars(select(Section).where(Section.supervisor_id == sid).with_for_update()))
+    if (open_asns or secs) and reassign_to_supervisor_id is None:
+        raise HTTPException(409, f"Supervisor '{u.full_name}' still has {len(open_asns)} active student assignment(s) and {len(secs)} section(s). Reassign them first.")
+    if reassign_to_supervisor_id is not None:
+        if reassign_to_supervisor_id == sid:
+            raise HTTPException(422, "Choose a different supervisor to reassign dependencies to.")
+        target_sp = db.get(SupervisorProfile, reassign_to_supervisor_id)
+        target_u = db.get(User, reassign_to_supervisor_id)
+        if target_sp is None or target_u is None or not target_u.is_active:
+            raise HTTPException(404, "Target supervisor not found.")
+        for s in secs:
+            _check_section_supervisor_uniqueness(db, s.batch_id, reassign_to_supervisor_id, exclude_section_id=s.id)
+        for s in secs:
+            s.supervisor_id = reassign_to_supervisor_id
+        for a in open_asns:
+            reg = db.get(Registration, a.registration_id)
+            if reg:
+                _assign_regs(db, user, reg, reassign_to_supervisor_id, f"reassigned from {u.full_name}", "manual")
+        db.flush()
+
+    # Clean up historical references so the user row can be deleted cleanly
+    db.execute(text("UPDATE audit_logs SET actor_id = NULL WHERE actor_id = :i"), {"i": sid})
+    db.execute(text("UPDATE section_moves SET actor_id = NULL WHERE actor_id = :i"), {"i": sid})
+    db.execute(text("UPDATE import_runs SET actor_id = NULL WHERE actor_id = :i"), {"i": sid})
+    db.execute(text("UPDATE task_submissions SET reviewed_by = NULL WHERE reviewed_by = :i"), {"i": sid})
+    db.execute(text("DELETE FROM submission_tasks WHERE supervisor_id = :i"), {"i": sid})
+    db.execute(text("DELETE FROM supervisor_assignments WHERE supervisor_id = :i"), {"i": sid})
+    db.execute(text("UPDATE sections SET supervisor_id = NULL WHERE supervisor_id = :i"), {"i": sid})
+    db.execute(text("DELETE FROM announcements WHERE author_id = :i"), {"i": sid})
+    for tbl in ("chat_messages", "chat_conversations", "notifications", "announcement_reads"):
+        db.execute(text(f"DELETE FROM {tbl} WHERE user_id = :i"), {"i": sid})
+    db.execute(text("DELETE FROM meetings WHERE organizer_id = :i"), {"i": sid})
+    name = u.full_name
+    db.delete(sp)
+    db.delete(u)
+    audit(db, user, "supervisor.delete", "user", sid, {"name": name, "reassigned_to": reassign_to_supervisor_id})
+    db.commit()
+    return {"ok": True, "reassigned_students": len(open_asns), "reassigned_sections": len(secs)}
 
 
 class CapacityIn(BaseModel):
@@ -542,6 +906,7 @@ def alloc_apply(data: AllocIn, user: User = Depends(coord), db: Session = Depend
 
 
 class ManualIn(BaseModel):
+    model_config = TRIMMED
     supervisor_id: int
     section_id: int | None = None
     registration_ids: list[int] | None = None
@@ -582,10 +947,16 @@ def manual_preview(data: ManualIn, user: User = Depends(coord), db: Session = De
 @router.post("/allocation/manual/apply")
 def manual_apply(data: ManualIn, user: User = Depends(coord), db: Session = Depends(get_db)):
     regs, changing, replacing, load, sp = _manual_plan(db, data)
+    if data.section_id:
+        sec = _get_section(db, data.section_id, lock=True)
+        _check_section_supervisor_uniqueness(db, sec.batch_id, data.supervisor_id, exclude_section_id=sec.id)
     if replacing and not data.confirm_replace:
         raise HTTPException(409, f"{len(replacing)} student(s) already have a supervisor. Confirm replacement to reassign them.")
     if sp.max_students is not None and load + len(changing) > sp.max_students and not data.allow_over_capacity:
         raise HTTPException(409, f"This would exceed the supervisor's capacity ({sp.max_students}). Confirm to override.")
+    if data.section_id:
+        sec.supervisor_id = data.supervisor_id
+        db.flush()
     for r in changing:
         _assign_regs(db, user, r, data.supervisor_id, data.reason or "manual assignment", "manual")
     db.commit()

@@ -11,12 +11,12 @@ const ROLES: Role[] = ['student', 'coordinator', 'supervisor']
 // The meeting room (and the LiveKit client) is loaded only when someone opens a meeting, keeping the main bundle small.
 const MeetingRoomPage = lazy(() => import('@/pages/MeetingRoom'))
 
-/** Meeting rooms are for supervisors and students only; the Coordinator has no student-meeting module. */
+/** Meeting rooms: supervisors (host), invited students, and the Coordinator (optional, any live meeting).
+ *  Who may actually enter is decided by the server when the room token is requested. */
 function MeetingRoute(): ReactElement {
   const { user, loading } = useAuth()
   if (loading) return <div className="flex min-h-screen items-center justify-center bg-[#080b14] text-sm text-slate-400">Loading…</div>
   if (!user) return <Navigate to="/" replace />
-  if (user.role === 'coordinator') return <Navigate to="/coordinator/dashboard" replace />
   return (
     <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-[#080b14] text-sm text-slate-400">Opening meeting…</div>}>
       <MeetingRoomPage />

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Eye, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { StudentAvatar } from '@/components/Avatar'
 import { Card, Input } from '@/components/ui/primitives'
 import { EmptyState, ErrorBox, LoadingRows } from '@/components/States'
 import { Flash, PageHeader, Pill, areaCls } from '@/components/common'
@@ -52,7 +53,7 @@ export function SupervisorStudents() {
       <div className="space-y-3">{students.map((s) => (
         <div key={s.student_id} className="space-y-2">
           <Card className="flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
-            <div><p className="font-semibold">{s.name}</p><p className="text-xs text-slate-500">{s.reg_no} · semester {s.semester ?? '—'} · stage: {label(s.stage)}</p></div>
+            <div className="flex items-center gap-3"><StudentAvatar studentId={s.student_id} name={s.name} size={40} /><div><p className="font-semibold">{s.name}</p><p className="text-xs text-slate-500">{s.reg_no} · semester {s.semester ?? '—'} · stage: {label(s.stage)}</p></div></div>
             <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" onClick={() => setDossierId(s.student_id)} className="gap-1"><Eye size={14} /> View Status &amp; CV</Button>
               <Button size="sm" variant="outline" onClick={() => setOpen(open === s.student_id ? null : s.student_id)} aria-expanded={open === s.student_id}>{open === s.student_id ? 'Hide progress' : 'View progress'}</Button>

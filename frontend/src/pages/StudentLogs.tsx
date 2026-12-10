@@ -17,6 +17,7 @@ import { api, ApiError, downloadFile, uploadWithProgress } from '@/lib/api'
 import { fmtDateTime, label } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
 import { useFlash } from '@/lib/useFlash'
+import { initialParam } from '@/lib/query'
 
 interface TaskSub {
   id: number
@@ -60,7 +61,7 @@ interface StandardLogsData {
 }
 
 export function StudentLogs() {
-  const [tab, setTab] = useState<'tasks' | 'weekly'>('tasks')
+  const [tab, setTab] = useState<'tasks' | 'weekly'>(() => initialParam('tab', 'tasks', ['tasks', 'weekly'] as const))
   const tasks = useApi<{ supervisor_assigned: boolean; supervisor_name?: string; items: StudentTask[] }>(
     '/api/student/tasks'
   )
@@ -120,7 +121,7 @@ export function StudentLogs() {
             <>
               {!std.data.open && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-300">
-                  Standard weekly log entries open after the Internship Coordinator verifies your placement.
+                  Standard weekly log entries open after your assigned supervisor verifies your placement.
                 </div>
               )}
               <section className="space-y-3">

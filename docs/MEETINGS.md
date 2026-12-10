@@ -25,21 +25,53 @@ FastAPI /api/meetings/*  --------------------------+   RemoveParticipant / MuteP
 * One identity per user (`u<id>`): a second tab replaces the first instead of creating a duplicate participant.
 * Waiting room is enforced server-side: no token is issued until the host admits the student.
 * A student without a participant row gets **404** for any meeting id, so guessing ids reveals nothing.
-* The Coordinator has **no** meeting access (HTTP 403 on every meeting route). Only a supervisor hosts, only with assigned students.
+* The Coordinator sees **every** meeting of every section (supervisor, section, status, time, invited / in-room counts) on
+  Coordinator > Meetings and may **optionally** join any *live* meeting (`role=observer`, not subject to the waiting room or lock,
+  announced in the chat). The Coordinator is never invited automatically, cannot create/start/end/moderate/change meetings or
+  action items, and the host can still remove the Coordinator from their meeting. Only a supervisor hosts, only with assigned students.
 * Leaving never ends the room; only the host can End for everyone. Ending keeps chat, attendance, minutes and action items.
 
 ## API (all under /api, JWT required)
-`GET /meetings/server-status` · `POST /meetings` · `GET /meetings?when=` · `GET|PATCH /meetings/{id}` · `POST /meetings/{id}/start|join|leave|end|cancel|settings|hand|notes`
+`GET /meetings/server-status` · `POST /meetings` · `GET /meetings?when=all|upcoming|past|live[&section_id=]` · `GET|PATCH /meetings/{id}` · `POST /meetings/{id}/start|join|leave|end|cancel|settings|hand|notes`
 · `GET /meetings/{id}/participants` · `POST /meetings/{id}/participants/{user}/admit|deny|remove|mute` · `GET|POST /meetings/{id}/messages` · `GET /meetings/{id}/ics`
 
 ## Run the media server (development)
+**Easiest (Windows):** from the project folder run `infra\start-meeting-server.cmd`.
+It reads `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` from `backend\.env` (never prints the secret), starts the server and waits until it
+answers on port 7880. It uses, in this order:
+1. `infra\livekit\bin\livekit-server.exe` - no Docker needed. Download `livekit_<version>_windows_amd64.zip` once from
+   https://github.com/livekit/livekit/releases/latest and put `livekit-server.exe` in `infra\livekit\bin\` (git-ignored).
+2. Docker Desktop with `infra/docker-compose.meetings.yml`.
+
+Options: `-NodeIp 192.168.1.20` (this computer's LAN IP) so other laptops on the same Wi-Fi can join; `-Stop` to stop it.
+
+`backend\.env` must contain `LIVEKIT_URL=ws://localhost:7880`, `LIVEKIT_HTTP_URL=http://localhost:7880` and the key/secret
+(secret >= 32 characters). Restart the backend after changing `.env`.
+
+Manual Docker start (same thing):
 ```
 cd infra
-set LIVEKIT_API_KEY=devkey                 (PowerShell: $env:LIVEKIT_API_KEY="devkey")
-set LIVEKIT_API_SECRET=<48+ random chars>   (same values in backend/.env)
-docker compose -f docker-compose.meetings.yml up
+set LIVEKIT_API_KEY=<key from backend/.env>          (PowerShell: $env:LIVEKIT_API_KEY="...")
+set LIVEKIT_API_SECRET=<secret from backend/.env>
+docker compose -f docker-compose.meetings.yml up -d
 ```
-`localhost` is treated as a secure context by browsers, so camera/microphone work over plain http locally.
+**Why `--node-ip 127.0.0.1`:** the server tells browsers which IP to send audio/video to. Inside Docker Desktop that would be the
+container's internal 172.x address, which Windows/macOS cannot reach, so the page connects but media fails. The compose file now
+advertises `127.0.0.1` by default (override with `LIVEKIT_NODE_IP`).
+
+**Lobby check:** `GET /api/meetings/server-status` now also tells whether the server actually answers (`reachable`, checked from
+the backend with a plain `GET /`, cached 10 s, no credentials sent). When it is down the lobby shows "The meeting server is not
+running…" with a **Check again** button (it also re-checks every 15 s), instead of failing only after the user clicks Join.
+
+`localhost` is treated as a secure context by browsers, so camera/microphone work over plain http locally. Other computers must use
+https (see below) or the browser will block their camera/microphone.
+
+## Device selection (lobby and in-room "More" menu)
+Chrome/Edge on Windows list two extra pseudo-devices, "Default - …" and "Communications - …", which duplicate a real device. The
+lists now show one **System default (device name)** entry followed by each real device once (USB ids removed). The dropdowns use
+a dark colour scheme so the options are readable, the in-room list shows the device currently in use, lists refresh when a headset
+or webcam is plugged in or removed, an unplugged choice falls back to the system default, and the Speaker list appears only in
+browsers that support choosing the output device (Chrome/Edge).
 
 ## Production requirements
 1. **HTTPS/WSS is mandatory**: browsers block camera, microphone and screen capture on non-secure origins. Put LiveKit's 7880 behind a reverse proxy (Caddy/nginx) with a TLS certificate and set `LIVEKIT_URL=wss://meet.<domain>`.

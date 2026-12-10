@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from app.validation import TRIMMED
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,7 +15,7 @@ from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.domain.analytics import placement_state
 from app.domain.allocation import Sup, Unit, plan_allocation
-from app.domain.grading import DEFAULT_PASS_PERCENT, DEFAULT_WEIGHTS, ComponentScore, compute_result, validate_weights
+from app.domain.grading import DEFAULT_PASS_PERCENT, DEFAULT_WEIGHTS, ComponentScore, compute_result, grade_scale, letter_grade, validate_weights
 from app.domain.meetings import DEFAULT_MEETING_INTERVAL_DAYS, meeting_status
 from app.models import (ActivityLog, Evaluation, IssueReport, Meeting, MeetingParticipant, Placement, ProgressReport, Registration,
                         Role, StudentProfile, SupervisorAssignment, SupervisorProfile, User)
@@ -53,6 +54,7 @@ def assignments_overview(user: User = Depends(coord), db: Session = Depends(get_
 
 
 class AssignIn(BaseModel):
+    model_config = TRIMMED
     student_id: int
     supervisor_id: int
     reason: str | None = Field(None, max_length=200)
@@ -107,6 +109,7 @@ def _live_placement(db: Session, student_id: int) -> bool:
 
 
 class EntryIn(BaseModel):
+    model_config = TRIMMED
     summary: str = Field(min_length=10, max_length=5000)
     hours: int | None = Field(None, ge=0, le=80)
     submit: bool = False
@@ -173,8 +176,9 @@ def save_report(cycle_no: int, data: EntryIn, user: User = Depends(student_only)
     return {"status": row.status}
 
 
-# ============================ Review (supervisor of the student, or coordinator) ============================
+# ============================ Review (assigned supervisor only; the Coordinator reads but never changes reports) ======
 class ReviewIn(BaseModel):
+    model_config = TRIMMED
     decision: str = Field(pattern="^(reviewed|returned)$")
     feedback: str | None = Field(None, max_length=3000)
 
@@ -194,13 +198,16 @@ def _review(db, user, model, row_id, data: ReviewIn, label):
     return {"status": row.status}
 
 
+reviewer_only = require_roles(Role.supervisor)
+
+
 @router.post("/review/log/{row_id}")
-def review_log(row_id: int, data: ReviewIn, user: User = Depends(staff), db: Session = Depends(get_db)):
+def review_log(row_id: int, data: ReviewIn, user: User = Depends(reviewer_only), db: Session = Depends(get_db)):
     return _review(db, user, ActivityLog, row_id, data, "log")
 
 
 @router.post("/review/report/{row_id}")
-def review_report(row_id: int, data: ReviewIn, user: User = Depends(staff), db: Session = Depends(get_db)):
+def review_report(row_id: int, data: ReviewIn, user: User = Depends(reviewer_only), db: Session = Depends(get_db)):
     return _review(db, user, ProgressReport, row_id, data, "report")
 
 
@@ -241,6 +248,7 @@ def student_progress(student_id: int, user: User = Depends(get_current_user), db
 
 
 class SiteSupIn(BaseModel):
+    model_config = TRIMMED
     name: str = Field(min_length=2, max_length=150)
     email: str | None = Field(None, max_length=150, pattern=r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
     phone: str | None = Field(None, max_length=30, pattern=r"^[0-9+\-\s()]*$")
@@ -294,6 +302,7 @@ def meeting_compliance(user: User = Depends(coord), db: Session = Depends(get_db
 
 # ============================ Issues ============================
 class IssueIn(BaseModel):
+    model_config = TRIMMED
     subject: str = Field(min_length=3, max_length=200)
     details: str = Field(min_length=10, max_length=4000)
 
@@ -322,6 +331,7 @@ def list_issues(user: User = Depends(get_current_user), db: Session = Depends(ge
 
 
 class RespondIn(BaseModel):
+    model_config = TRIMMED
     response: str = Field(min_length=2, max_length=3000)
     resolve: bool = False
 
@@ -365,6 +375,7 @@ def _result(db: Session, student_id: int, only_published: bool) -> dict:
     return {"weights": weights, "pass_percent": pass_pct, "complete": res.complete, "weighted_percent": res.weighted_percent,
             "partial_percent": res.partial_percent, "passed": res.passed, "missing": res.missing,
             "published": bool(rows) and all(e.published for e in rows.values()) and res.complete,
+            "grade": letter_grade(res.weighted_percent) if res.complete else None, "grade_scale": grade_scale(),
             "components": {k: ({"obtained": float(e.obtained), "maximum": float(e.maximum), "comments": e.comments} if (e := rows.get(k)) else None) for k in weights}}
 
 
@@ -375,6 +386,7 @@ def get_evaluation(student_id: int, user: User = Depends(get_current_user), db: 
 
 
 class ScoreIn(BaseModel):
+    model_config = TRIMMED
     obtained: float = Field(ge=0)
     maximum: float = Field(gt=0)
     comments: str | None = Field(None, max_length=2000)

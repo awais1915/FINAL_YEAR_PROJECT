@@ -3,7 +3,8 @@ from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, or_, select
+from app.validation import TRIMMED
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.audit import audit
@@ -12,8 +13,8 @@ from app.deps import get_current_user, require_roles
 from app.domain import opportunities as dom
 from app.domain import internship_policy as pol
 from app.domain.lifecycle import Actor
-from app.models import Opportunity, Organisation, Role, User
-from app.services.visibility import location_rank, student_visible_clause
+from app.models import Application, ExternalApplicationClaim, Offer, Opportunity, Organisation, Role, User
+from app.services.visibility import EXTERNAL_SOURCES, location_rank, student_visible_clause
 
 router = APIRouter(prefix="/api", tags=["opportunities"])
 coord = require_roles(Role.coordinator)
@@ -31,6 +32,10 @@ def _opp_out(o: Opportunity, org: Organisation) -> dict:
         "classification": o.classification, "duration_status": o.duration_status, "duration_basis": o.duration_basis,
         "duration_source": o.duration_source, "eligibility_status": o.eligibility_status, "eligibility_note": o.eligibility_note,
         "needs_duration_verification": o.duration_status != pol.VERIFIED, "source_url": o.application_url,
+        "needs_eligibility_check": o.source_name in EXTERNAL_SOURCES and o.eligibility_status != pol.CONFIRMED,
+        "review_flags": (o.classification or {}).get("review_flags", []) if isinstance(o.classification, dict) else [],
+        # Jobicy terms: credit the source and keep the apply link on the original Jobicy job page.
+        "attribution": "Listing via Jobicy" if o.source_name == "jobicy" else None,
         "organisation": {"id": org.id, "name": org.name, "city": org.city, "industry": org.industry,
                          "website_url": org.website_url, "verified": org.verification_status == "verified"},
     }
@@ -92,6 +97,7 @@ def get_published(opp_id: int, user: User = Depends(get_current_user), db: Sessi
 
 # ---------------- Coordinator ----------------
 class OrgIn(BaseModel):
+    model_config = TRIMMED
     name: str = Field(min_length=2, max_length=200)
     website_url: str | None = None
     careers_url: str | None = None
@@ -108,6 +114,7 @@ class OrgIn(BaseModel):
 
 
 class OppIn(BaseModel):
+    model_config = TRIMMED
     organisation_id: int
     title: str = Field(min_length=2, max_length=200)
     description: str | None = Field(None, max_length=5000)
@@ -172,11 +179,18 @@ def verify_org(org_id: int, user: User = Depends(coord), db: Session = Depends(g
 def list_all(q: str | None = None, status_: str | None = Query(None, alias="status"), otype: str | None = Query(None, alias="type"),
              work_mode: str | None = Query(None, pattern="^(onsite|remote|hybrid|unknown)$"), domain: str | None = None,
              city: str | None = None, duration_status: str | None = Query(None, pattern="^(verified|unverified)$"),
+             eligibility: str | None = Query(None, pattern="^(confirmed|unconfirmed)$"),
              source: str | None = Query(None, max_length=50),
              page: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50),
              user: User = Depends(coord), db: Session = Depends(get_db)):
+    """Coordinator Review Queue. Includes records whose duration still needs verification ("Duration Verification
+    Required"); those can never be approved or published (see _apply_status_transition) and are never student-visible."""
     stmt = (select(Opportunity, Organisation).join(Organisation, Organisation.id == Opportunity.organisation_id)
             .order_by(location_rank(), Opportunity.created_at.desc(), Opportunity.id.desc()))
+    if eligibility == "confirmed":
+        stmt = stmt.where(or_(Opportunity.eligibility_status == pol.CONFIRMED, Opportunity.source_name.not_in(EXTERNAL_SOURCES)))
+    elif eligibility == "unconfirmed":
+        stmt = stmt.where(Opportunity.eligibility_status != pol.CONFIRMED, Opportunity.source_name.in_(EXTERNAL_SOURCES))
     if status_:
         stmt = stmt.where(Opportunity.status == status_)
     if otype:
@@ -188,14 +202,22 @@ def list_all(q: str | None = None, status_: str | None = Query(None, alias="stat
     return _page(db, _filters(stmt, q, work_mode, domain, city), page, size)
 
 
+def _eligibility_ok():
+    """External listings need a confirmed Pakistan eligibility for bulk approval; manual/imported ones are entered by staff."""
+    return or_(Opportunity.eligibility_status == pol.CONFIRMED, Opportunity.source_name.not_in(EXTERNAL_SOURCES))
+
+
 @router.get("/coordinator/opportunities/summary")
 def summary(user: User = Depends(coord), db: Session = Depends(get_db)):
+    valid_dur = (Opportunity.duration_status == pol.VERIFIED) & Opportunity.duration_weeks.between(pol.MIN_WEEKS, pol.MAX_WEEKS)
     by_status = dict(db.execute(select(Opportunity.status, func.count()).group_by(Opportunity.status)).all())
-    needs = db.scalar(select(func.count()).select_from(Opportunity).where(
-        Opportunity.status.in_(("pending_review", "approved")), Opportunity.duration_status != pol.VERIFIED)) or 0
-    visible = db.scalar(select(func.count()).select_from(Opportunity).where(student_visible_clause())) or 0
-    return {"by_status": by_status, "pending_review": by_status.get("pending_review", 0),
-            "needs_duration_verification": needs, "student_visible": visible}
+    pending = Opportunity.status == "pending_review"
+    count = lambda *w: db.scalar(select(func.count()).select_from(Opportunity).where(*w)) or 0  # noqa: E731
+    return {"by_status": by_status,
+            "pending_review": count(pending, valid_dur, _eligibility_ok()),           # ready for (bulk) approval
+            "needs_duration_verification": count(pending, ~valid_dur),
+            "needs_eligibility_check": count(pending, valid_dur, ~_eligibility_ok()),
+            "student_visible": count(student_visible_clause())}
 
 
 class OppPatch(BaseModel):
@@ -213,6 +235,9 @@ class OppPatch(BaseModel):
     application_method: str | None = Field(None, pattern="^(internal|external)$")
     application_url: str | None = None
     opportunity_type: str | None = Field(None, pattern="^(internship|graduate|entry_level|experienced|unknown)$")
+    # Coordinator confirms (with evidence) that applicants from Pakistan may apply; never set automatically.
+    eligibility_confirmed: bool | None = None
+    eligibility_evidence: str | None = Field(None, max_length=300)
 
     @field_validator("application_url")
     @classmethod
@@ -229,6 +254,15 @@ def edit_opp(opp_id: int, data: OppPatch, user: User = Depends(coord), db: Sessi
         raise HTTPException(404, "Opportunity not found")
     changes = data.model_dump(exclude_unset=True)
     evidence = changes.pop("duration_evidence", None)
+    elig_evidence = (changes.pop("eligibility_evidence", None) or "").strip()
+    if "eligibility_confirmed" in changes:
+        if changes.pop("eligibility_confirmed"):
+            if len(elig_evidence) < 5:
+                raise HTTPException(422, "Describe where you confirmed that applicants from Pakistan may apply.")
+            changes["eligibility_status"] = pol.CONFIRMED
+            changes["eligibility_note"] = f"Confirmed by Coordinator {user.full_name}: {elig_evidence}"[:400]
+        else:
+            changes["eligibility_status"] = pol.UNCONFIRMED
     if "duration_weeks" in changes:
         changes.update(_duration_fields(changes["duration_weeks"], user, evidence))
     if "title" in changes:
@@ -286,13 +320,16 @@ def create_opp(data: OppIn, user: User = Depends(coord), db: Session = Depends(g
     org = db.get(Organisation, data.organisation_id)
     if not org:
         raise HTTPException(404, "Organisation not found")
+    dur = pol.extract_duration(data.title, data.description or "", float(data.duration_weeks) if data.duration_weeks is not None else None)
+    if dur.status != pol.VERIFIED or not pol.duration_is_valid(dur.weeks):
+        raise HTTPException(422, f"Internship duration must be verified as {pol.MIN_WEEKS}-{pol.MAX_WEEKS} weeks (InternSync policy). Unknown or out-of-range durations are automatically rejected.")
     key = dom.normalize_title(data.title)
     if db.scalar(select(Opportunity.id).where(Opportunity.organisation_id == org.id,
                                               Opportunity.normalized_title == key, Opportunity.status != "archived")):
         raise HTTPException(409, "This organisation already has an opportunity with this title")
     payload = data.model_dump()
     payload.pop("duration_evidence", None)
-    payload.update(_duration_fields(data.duration_weeks, user, data.duration_evidence))
+    payload.update(_duration_fields(dur.weeks, user, data.duration_evidence or dur.basis))
     payload["required_skills"] = dom.parse_skills(data.required_skills)
     payload["preferred_skills"] = dom.parse_skills(data.preferred_skills)
     opp = Opportunity(**payload, normalized_title=key, created_by=user.id, source_name="manual", status="pending_review")
@@ -307,31 +344,105 @@ class StatusIn(BaseModel):
     status: str = Field(pattern="^(pending_review|approved|rejected|published|closed|archived)$")
 
 
+def _apply_status_transition(opp: Opportunity, target: str) -> str:
+    """Validate and apply status transition (supports direct pending_review -> published as approve + publish)."""
+    prev = opp.status
+    if target in ("approved", "published") and not (opp.duration_status == pol.VERIFIED and pol.duration_is_valid(opp.duration_weeks)):
+        raise ValueError("Only opportunities with a verified 6-8 week duration can be approved or published.")
+    if prev == "pending_review" and target == "published":
+        dom.check_opportunity_transition("pending_review", "approved", Actor.coordinator)
+        dom.check_opportunity_transition("approved", "published", Actor.coordinator)
+    else:
+        dom.check_opportunity_transition(prev, target, Actor.coordinator)
+    opp.status = target
+    if target == "published":
+        opp.last_verified_at = datetime.now(timezone.utc)
+    return prev
+
+
 @router.post("/coordinator/opportunities/{opp_id}/status")
 def set_status(opp_id: int, data: StatusIn, user: User = Depends(coord), db: Session = Depends(get_db)):
     opp = db.get(Opportunity, opp_id)
     if not opp:
         raise HTTPException(404, "Opportunity not found")
     try:
-        dom.check_opportunity_transition(opp.status, data.status, Actor.coordinator)
+        prev = _apply_status_transition(opp, data.status)
     except ValueError as e:
         raise HTTPException(409, str(e))
-    if data.status in ("approved", "published") and not (opp.duration_status == pol.VERIFIED and pol.duration_is_valid(opp.duration_weeks)):
-        raise HTTPException(409, "Duration Verification Required: confirm the internship lasts 6-8 weeks (edit the duration and note where you checked it) before approving.")
-    prev, opp.status = opp.status, data.status
-    if data.status == "published":
-        opp.last_verified_at = datetime.now(timezone.utc)
     audit(db, user, "opportunity.status", "opportunity", opp.id, {"from": prev, "to": data.status})
     db.commit()
     return _opp_out(opp, db.get(Organisation, opp.organisation_id))
 
 
-# ---------------- CSV / Excel import: preview then commit (all-or-nothing) ----------------
-def _import_duration(weeks: int | None, user: User) -> dict:
-    """Imported durations outside 6-8 weeks are kept for review but stay unverified (they can never be approved)."""
-    if pol.duration_is_valid(weeks):
-        return _duration_fields(weeks, user, "Stated in the Coordinator-supplied import file")
-    return {"duration_weeks": weeks, "duration_status": "unverified", "duration_basis": None, "duration_source": None}
+@router.delete("/coordinator/opportunities/{opp_id}")
+def delete_opp(opp_id: int, user: User = Depends(coord), db: Session = Depends(get_db)):
+    opp = db.get(Opportunity, opp_id)
+    if not opp:
+        raise HTTPException(404, "Opportunity not found")
+    title = opp.title
+    app_ids = list(db.scalars(select(Application.id).where(Application.opportunity_id == opp_id)))
+    if app_ids:
+        db.execute(update(Offer).where(Offer.application_id.in_(app_ids)).values(application_id=None))
+        db.execute(delete(Application).where(Application.id.in_(app_ids)))
+    db.execute(delete(ExternalApplicationClaim).where(ExternalApplicationClaim.opportunity_id == opp_id))
+    audit(db, user, "opportunity.delete", "opportunity", opp_id, {"title": title, "previous_status": opp.status})
+    db.delete(opp)
+    db.commit()
+    return {"ok": True, "deleted_id": opp_id, "title": title}
+
+
+class BulkStatusIn(BaseModel):
+    ids: list[int] | None = None
+    approve_all_eligible: bool = False
+    status: str = Field("published", pattern="^(approved|published|rejected|archived)$")
+
+
+@router.post("/coordinator/opportunities/bulk-status")
+def bulk_set_status(data: BulkStatusIn, user: User = Depends(coord), db: Session = Depends(get_db)):
+    if data.approve_all_eligible:
+        if data.status not in ("approved", "published"):
+            raise HTTPException(422, "Approve All only supports 'approved' or 'published' target status.")
+        allowed_from = ("pending_review",) if data.status == "approved" else ("pending_review", "approved")
+        rows = list(db.scalars(select(Opportunity).where(
+            Opportunity.status.in_(allowed_from),
+            Opportunity.duration_status == pol.VERIFIED,
+            Opportunity.duration_weeks.between(pol.MIN_WEEKS, pol.MAX_WEEKS),
+            _eligibility_ok(),  # unconfirmed Pakistan eligibility is never bulk-published
+        )))
+    else:
+        if not data.ids:
+            raise HTTPException(422, "Select at least one opportunity.")
+        rows = list(db.scalars(select(Opportunity).where(Opportunity.id.in_(data.ids[:200]))))
+    updated, skipped = 0, []
+    for opp in rows:
+        try:
+            prev = _apply_status_transition(opp, data.status)
+            audit(db, user, "opportunity.bulk_status", "opportunity", opp.id, {"from": prev, "to": data.status})
+            updated += 1
+        except ValueError as e:
+            skipped.append({"id": opp.id, "title": opp.title, "reason": str(e)})
+    db.commit()
+    return {"updated": updated, "skipped": len(skipped), "skipped_items": skipped, "status": data.status}
+
+
+# ---------------- CSV / Excel import: preview then commit (auto-publish valid 6-8 week rows; allow skipping invalid after confirmation) ----------------
+def _check_import_policy(res: list[dom.RowResult]) -> list[dom.RowResult]:
+    """Enforce the 6-8 week verified duration and internship policy on every import row."""
+    for r in res:
+        if not r.data:
+            continue
+        d = r.data
+        dur = pol.extract_duration(d["title"], d["description"] or "", float(d["duration_weeks"]) if d["duration_weeks"] is not None else None)
+        if dur.status == pol.OUT_OF_RANGE:
+            r.errors.append(f"duration outside {pol.MIN_WEEKS}-{pol.MAX_WEEKS} weeks ({dur.basis})")
+            r.data = None
+            continue
+        if dur.status != pol.VERIFIED or not pol.duration_is_valid(dur.weeks):
+            r.errors.append(f"verified {pol.MIN_WEEKS}-{pol.MAX_WEEKS} week duration is required (unknown duration is automatically rejected)")
+            r.data = None
+            continue
+        d["duration_weeks"] = dur.weeks
+    return res
 
 
 async def _validated(db: Session, file: UploadFile):
@@ -343,7 +454,7 @@ async def _validated(db: Session, file: UploadFile):
         existing = {(o.normalized_name, t) for o, t in db.execute(
             select(Organisation, Opportunity.normalized_title).join(Opportunity, Opportunity.organisation_id == Organisation.id)
             .where(Opportunity.status != "archived"))}
-        return dom.validate_import(rows, existing)
+        return _check_import_policy(dom.validate_import(rows, existing))
     except (ValueError, UnicodeDecodeError) as e:
         raise HTTPException(422, f"Cannot read file: {e}")
 
@@ -356,20 +467,27 @@ def import_template(user: User = Depends(coord)):
 @router.post("/coordinator/import/preview")
 async def import_preview(file: UploadFile = File(...), user: User = Depends(coord), db: Session = Depends(get_db)):
     res = await _validated(db, file)
-    return {"total": len(res), "valid": sum(1 for r in res if not r.errors),
+    valid = sum(1 for r in res if not r.errors)
+    return {"total": len(res), "valid": valid, "invalid": len(res) - valid,
             "rows": [{"row": r.row, "errors": r.errors, "warnings": r.warnings, "duplicate_of": r.duplicate_of,
-                      "organisation": (r.data or {}).get("organisation_name"), "title": (r.data or {}).get("title")} for r in res]}
+                      "organisation": (r.data or {}).get("organisation_name"), "title": (r.data or {}).get("title"),
+                      "duration_weeks": (r.data or {}).get("duration_weeks")} for r in res]}
 
 
 @router.post("/coordinator/import/commit", status_code=201)
-async def import_commit(file: UploadFile = File(...), user: User = Depends(coord), db: Session = Depends(get_db)):
+async def import_commit(file: UploadFile = File(...), skip_invalid: bool = Query(False),
+                        user: User = Depends(coord), db: Session = Depends(get_db)):
     res = await _validated(db, file)
     bad = [r.row for r in res if r.errors]
-    if bad:  # nothing is written unless every row is valid
-        raise HTTPException(422, f"Fix the errors first; invalid rows: {bad[:20]}")
+    valid_rows = [r for r in res if not r.errors and r.data]
+    if bad and not skip_invalid:
+        raise HTTPException(422, f"Invalid rows found ({bad[:20]}). Fix the errors or confirm skipping invalid rows to publish the {len(valid_rows)} valid record(s).")
+    if not valid_rows:
+        raise HTTPException(422, f"No valid {pol.MIN_WEEKS}-{pol.MAX_WEEKS} week internship rows to import; invalid rows: {bad[:20]}")
     src = "xlsx" if (file.filename or "").lower().endswith(".xlsx") else "csv"
+    now = datetime.now(timezone.utc)
     created = 0
-    for r in res:
+    for r in valid_rows:
         d = r.data
         key = dom.normalize_name(d["organisation_name"])
         org = db.scalar(select(Organisation).where(Organisation.normalized_name == key))
@@ -379,14 +497,18 @@ async def import_commit(file: UploadFile = File(...), user: User = Depends(coord
                                created_by=user.id)
             db.add(org)
             db.flush()
+        loc = d["location"] or d["organisation_city"]
+        mode = pol.detect_work_mode(d["work_mode"] if d["work_mode"] != "unknown" else None, d["title"], d["description"] or "", loc)
         db.add(Opportunity(organisation_id=org.id, title=d["title"], normalized_title=dom.normalize_title(d["title"]),
                            description=d["description"], required_skills=d["required_skills"],
-                           preferred_skills=d["preferred_skills"], domain=d["domain"], work_mode=d["work_mode"],
-                           **_import_duration(d["duration_weeks"], user), location=d["location"], stipend=d["stipend"],
+                           preferred_skills=d["preferred_skills"], domain=d["domain"], work_mode=mode,
+                           **_duration_fields(d["duration_weeks"], user, "Verified from Coordinator CSV/Excel import"),
+                           location=loc, stipend=d["stipend"],
                            application_deadline=d["application_deadline"], application_method=d["application_method"],
-                           application_url=d["application_url"], status="pending_review", source_name=src,
-                           created_by=user.id))  # never auto-published
+                           application_url=d["application_url"], status="published", last_verified_at=now,
+                           eligibility_status="confirmed", eligibility_note=f"Imported and published by Coordinator ({loc or 'Pakistan'})",
+                           opportunity_type="internship", source_name=src, created_by=user.id))
         created += 1
-    audit(db, user, "opportunity.import", "import", None, {"rows": created, "source": src})
-    db.commit()  # single transaction: any failure above rolls back everything
-    return {"created": created, "status": "pending_review"}
+    audit(db, user, "opportunity.import", "import", None, {"rows": created, "skipped": len(bad), "source": src, "status": "published"})
+    db.commit()
+    return {"created": created, "skipped": len(bad), "status": "published"}

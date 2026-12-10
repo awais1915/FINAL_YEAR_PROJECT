@@ -5,10 +5,13 @@ from datetime import date, datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from app.validation import TRIMMED
+from app.domain import internship_policy as pol
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.access import (active_registration, coordinator_ids, notify, safe_file, store_dir, supervises)
+from app.access import (active_registration, assigned_student_ids, coordinator_ids, notify, safe_file, store_dir,
+                        supervises, supervisor_of)
 from app.audit import audit
 from app.db import get_db
 from app.deps import get_current_user, require_roles
@@ -21,6 +24,7 @@ from app.models import (Application, ApplicationHistory, CVDocument, CVExtractio
 
 router = APIRouter(prefix="/api", tags=["workflow"])
 student_only = require_roles(Role.student)
+sup_only = require_roles(Role.supervisor)
 coord = require_roles(Role.coordinator)
 LETTER_TYPES = {"pdf", "png", "jpg", "jpeg", "docx"}
 REG_STATUS = {"offer_uploaded": "pending_verification", "verified": "placed", "officially_approved": "placed", "cancelled": "registered"}
@@ -52,11 +56,22 @@ def _offer_out(o: Offer, placement: Placement | None = None) -> dict:
             "decision_deadline": o.decision_deadline,
             "has_letter": bool(o.letter_stored_name),
             "student_decision": o.student_decision, "review_status": o.review_status, "review_note": o.review_note,
-            "placement_status": placement.status if placement else None, "created_at": o.created_at}
+            "placement_status": placement.status if placement else None,
+            # accepted while another placement was live: waiting for the supervisor to approve the replacement
+            "replacement_pending": placement is None and o.student_decision == "accepted" and o.review_status == "pending",
+            "created_at": o.created_at}
+
+
+def _pending_replacement(db: Session, student_id: int) -> Offer | None:
+    """An accepted offer with no placement row yet = a placement-change request awaiting supervisor verification."""
+    return db.scalar(select(Offer).outerjoin(Placement, Placement.offer_id == Offer.id)
+                     .where(Offer.student_id == student_id, Offer.student_decision == "accepted",
+                            Offer.review_status == "pending", Placement.id.is_(None)).limit(1))
 
 
 # ============================ Student: applications ============================
 class ApplyIn(BaseModel):
+    model_config = TRIMMED
     opportunity_id: int
     consent: bool
     note: str | None = Field(None, max_length=1000)
@@ -109,6 +124,7 @@ def my_applications(user: User = Depends(student_only), db: Session = Depends(ge
 
 
 class AppNoteIn(BaseModel):
+    model_config = TRIMMED
     note: str | None = Field(None, max_length=1000)
 
 
@@ -164,8 +180,14 @@ def self_found(organisation_name: str = Form(..., min_length=2, max_length=200),
                work_mode: str = Form("unknown", pattern="^(onsite|remote|hybrid|unknown)$"),
                start_date: date | None = Form(None), end_date: date | None = Form(None),
                letter: UploadFile = File(...), user: User = Depends(student_only), db: Session = Depends(get_db)):
+    if len(organisation_name.strip()) < 2 or len(role_title.strip()) < 2:
+        raise HTTPException(422, "Organisation name and role title must have at least 2 characters.")
     if start_date and end_date and end_date < start_date:
         raise HTTPException(422, "End date cannot be before the start date.")
+    if start_date and end_date:
+        days = (end_date - start_date).days + 1  # both dates count
+        if not (pol.MIN_WEEKS * 7 <= days <= pol.MAX_WEEKS * 7):
+            raise HTTPException(422, f"The internship must last {pol.MIN_WEEKS} to {pol.MAX_WEEKS} weeks; these dates cover {days // 7} week(s) and {days % 7} day(s).")
     content = letter.file.read(5 * 1024 * 1024 + 1)
     try:
         ext = filelib.validate_document(letter.filename or "", content, LETTER_TYPES, 5 * 1024 * 1024)
@@ -180,14 +202,15 @@ def self_found(organisation_name: str = Form(..., min_length=2, max_length=200),
                       letter_original_name=(letter.filename or "letter")[:200])
         db.add(offer)
         db.flush()
-        notify(db, coordinator_ids(db), "offer", "Self-found internship submitted", f"{user.full_name}: {offer.role_title} at {offer.organisation_name}.")
+        sup = supervisor_of(db, user.id)
+        notify(db, [sup] if sup else coordinator_ids(db), "offer", "Self-found internship submitted", f"{user.full_name}: {offer.role_title} at {offer.organisation_name}.")
         audit(db, user, "offer.self_found", "offer", offer.id)
         db.commit()
     except Exception:
         db.rollback()
         path.unlink(missing_ok=True)
         raise HTTPException(500, "Could not save the submission. Please try again.")
-    return {"offer": _offer_out(offer), "message": "Submitted. This is not a placement until you accept the offer and the Coordinator verifies it."}
+    return {"offer": _offer_out(offer), "message": "Submitted. This is not a placement until you accept the offer and your assigned supervisor verifies it."}
 
 
 @router.get("/student/offers")
@@ -209,14 +232,36 @@ def offer_decision(offer_id: int, data: DecisionIn, user: User = Depends(student
     if offer.student_decision != "pending":
         raise HTTPException(409, "You have already responded to this offer.")
     if offer.review_status == "rejected":
-        raise HTTPException(409, "This offer was rejected by the Coordinator.")
+        raise HTTPException(409, "This offer was rejected.")
     app = db.get(Application, offer.application_id) if offer.application_id else None
     # lock the student's profile row so two accepts cannot create two placements
     db.execute(select(StudentProfile).where(StudentProfile.user_id == user.id).with_for_update()).scalar_one()
     try:
         if data.decision == "accept":
-            if db.scalar(select(Placement.id).where(Placement.student_id == user.id, Placement.status != "cancelled")):
-                raise HTTPException(409, "You already have a placement record. Contact the Coordinator to change it.")
+            current = db.scalar(select(Placement).where(Placement.student_id == user.id, Placement.status != "cancelled"))
+            if current is not None:
+                # The student already holds a placement: accepting a new offer becomes a REPLACEMENT request that
+                # only the assigned supervisor can verify. The current placement stays live until then.
+                sup = supervisor_of(db, user.id)
+                if sup is None:
+                    raise HTTPException(409, "You have no assigned supervisor yet to verify a placement change. Please try again after a supervisor is assigned.")
+                if _pending_replacement(db, user.id) is not None:
+                    raise HTTPException(409, "You already have a placement change awaiting your supervisor's verification.")
+                if app is not None:
+                    check_application_transition(A(app.status), A.offer_accepted, Actor.student)
+                    prev, app.status = app.status, "offer_accepted"
+                    _hist(db, app, prev, "offer_accepted", user)
+                elif offer.source != "self_found":
+                    raise HTTPException(409, "Offer is not linked to an application.")
+                offer.student_decision, offer.review_status, offer.review_note = "accepted", "pending", None
+                old = db.get(Offer, current.offer_id)
+                notify(db, [sup], "placement", "Placement change: verification needed",
+                       f"{user.full_name} accepted {offer.role_title} at {offer.organisation_name} to replace "
+                       f"{old.role_title} at {old.organisation_name}.")
+                audit(db, user, "offer.accept.replacement", "offer", offer.id, {"current_placement_id": current.id})
+                db.commit()
+                return {"student_decision": offer.student_decision, "replacement_pending": True,
+                        "message": "Offer accepted. Your assigned supervisor must verify it; your current placement will then be replaced."}
             if app is not None:
                 check_application_transition(A(app.status), A.offer_accepted, Actor.student)
                 prev, app.status = app.status, "offer_accepted"
@@ -226,7 +271,8 @@ def offer_decision(offer_id: int, data: DecisionIn, user: User = Depends(student
             offer.student_decision = "accepted"
             db.add(Placement(student_id=user.id, offer_id=offer.id, status=P.offer_uploaded.value))
             _set_reg_status(db, user.id, "offer_uploaded")
-            notify(db, coordinator_ids(db), "placement", "Offer accepted: verification needed", f"{user.full_name} accepted {offer.role_title} at {offer.organisation_name}.")
+            sup = supervisor_of(db, user.id)
+            notify(db, [sup] if sup else coordinator_ids(db), "placement", "Offer accepted: verification needed", f"{user.full_name} accepted {offer.role_title} at {offer.organisation_name}.")
         else:
             if app is not None:
                 check_application_transition(A(app.status), A.offer_declined, Actor.student)
@@ -285,6 +331,7 @@ def all_applications(status_: str | None = Query(None, alias="status"), page: in
 
 
 class AppStatusIn(BaseModel):
+    model_config = TRIMMED
     status: str
     note: str | None = Field(None, max_length=300)
     role_title: str | None = Field(None, max_length=200)
@@ -332,6 +379,7 @@ def placements(status_: str | None = Query(None, alias="status"), user: User = D
 
 
 class PlacementActionIn(BaseModel):
+    model_config = TRIMMED
     note: str | None = Field(None, max_length=500)
 
 
@@ -342,6 +390,8 @@ ACTIONS = {"verify": P.verified, "approve": P.officially_approved, "cancel": P.c
 def placement_action(pid: int, action: str, data: PlacementActionIn, user: User = Depends(coord), db: Session = Depends(get_db)):
     if action not in ACTIONS:
         raise HTTPException(404, "Unknown action")
+    if action == "verify":
+        raise HTTPException(403, "Only the student's assigned supervisor may verify placements.")
     p = db.scalar(select(Placement).where(Placement.id == pid).with_for_update())
     if p is None:
         raise HTTPException(404, "Placement not found")
@@ -354,9 +404,7 @@ def placement_action(pid: int, action: str, data: PlacementActionIn, user: User 
     if action == "cancel" and not (data.note or "").strip():
         raise HTTPException(422, "A reason is required to cancel a placement.")
     now = datetime.now(timezone.utc)
-    if target is P.verified:
-        p.verified_by, p.verified_at, offer.review_status = user.id, now, "verified"
-    elif target is P.officially_approved:
+    if target is P.officially_approved:
         p.approved_at = now
     else:
         offer.review_status, offer.review_note = "rejected", data.note
@@ -366,6 +414,127 @@ def placement_action(pid: int, action: str, data: PlacementActionIn, user: User 
     audit(db, user, f"placement.{action}", "placement", p.id, {"student_id": p.student_id})
     db.commit()  # placement, offer, registration, notification and audit commit together
     return {"status": p.status}
+
+
+# ============================ Supervisor: placement verification ============================
+@router.get("/supervisor/placements")
+def supervisor_placements(status_: str | None = Query(None, alias="status"), user: User = Depends(sup_only), db: Session = Depends(get_db)):
+    ids = assigned_student_ids(db, user.id)
+    if not ids:
+        return {"items": []}
+    stmt = (select(Placement, Offer, User, StudentProfile).join(Offer, Offer.id == Placement.offer_id)
+            .join(User, User.id == Placement.student_id).join(StudentProfile, StudentProfile.user_id == Placement.student_id)
+            .where(Placement.student_id.in_(ids))
+            .order_by(Placement.id.desc()))
+    if status_:
+        stmt = stmt.where(Placement.status == status_)
+    rows = db.execute(stmt.limit(200)).all()
+    return {"items": [{"id": p.id, "status": p.status, "student": {"id": u.id, "name": u.full_name, "reg_no": sp.reg_no},
+                       "offer": _offer_out(o, p), "note": p.note, "verified_at": p.verified_at} for p, o, u, sp in rows]}
+
+
+SUP_ACTIONS = {"verify": P.verified, "cancel": P.cancelled}
+
+
+@router.post("/supervisor/placements/{pid}/{action}")
+def supervisor_placement_action(pid: int, action: str, data: PlacementActionIn, user: User = Depends(sup_only), db: Session = Depends(get_db)):
+    if action not in SUP_ACTIONS:
+        raise HTTPException(404, "Unknown action")
+    p = db.scalar(select(Placement).where(Placement.id == pid).with_for_update())
+    if p is None or not supervises(db, user.id, p.student_id):
+        raise HTTPException(404, "Placement not found")
+    offer = db.get(Offer, p.offer_id)
+    target = SUP_ACTIONS[action]
+    try:
+        check_placement_transition(P(p.status), target, Actor.supervisor)
+    except TransitionError as e:
+        raise HTTPException(409, str(e))
+    if action == "cancel" and not (data.note or "").strip():
+        raise HTTPException(422, "A reason is required to reject or cancel a placement.")
+    now = datetime.now(timezone.utc)
+    if target is P.verified:
+        p.verified_by, p.verified_at, offer.review_status = user.id, now, "verified"
+    else:
+        offer.review_status, offer.review_note = "rejected", data.note
+    p.status, p.note = target.value, data.note
+    _set_reg_status(db, p.student_id, target.value)
+    notify(db, [p.student_id], "placement", "Placement update",
+           f"Your assigned supervisor {('verified' if target is P.verified else 'rejected')} your placement." + (f" Note: {data.note}" if data.note else ""))
+    audit(db, user, f"placement.{action}", "placement", p.id, {"student_id": p.student_id, "by": "supervisor"})
+    db.commit()
+    return {"status": p.status}
+
+
+@router.get("/supervisor/placement-changes")
+def supervisor_placement_changes(user: User = Depends(sup_only), db: Session = Depends(get_db)):
+    """Accepted offers that would replace an assigned student's current placement, awaiting verification."""
+    ids = assigned_student_ids(db, user.id)
+    if not ids:
+        return {"items": []}
+    rows = db.execute(select(Offer, User, StudentProfile).outerjoin(Placement, Placement.offer_id == Offer.id)
+                      .join(User, User.id == Offer.student_id).join(StudentProfile, StudentProfile.user_id == Offer.student_id)
+                      .where(Offer.student_id.in_(ids), Offer.student_decision == "accepted",
+                             Offer.review_status == "pending", Placement.id.is_(None))
+                      .order_by(Offer.id.desc())).all()
+    items = []
+    for o, u, sp in rows:
+        cur = db.scalar(select(Placement).where(Placement.student_id == u.id, Placement.status != "cancelled"))
+        cur_offer = db.get(Offer, cur.offer_id) if cur else None
+        items.append({"offer": _offer_out(o), "student": {"id": u.id, "name": u.full_name, "reg_no": sp.reg_no},
+                      "current": {"placement_id": cur.id, "status": cur.status, "offer": _offer_out(cur_offer, cur)} if cur else None})
+    return {"items": items}
+
+
+@router.post("/supervisor/placement-changes/{offer_id}/{action}")
+def supervisor_placement_change_action(offer_id: int, action: str, data: PlacementActionIn,
+                                       user: User = Depends(sup_only), db: Session = Depends(get_db)):
+    if action not in ("verify", "reject"):
+        raise HTTPException(404, "Unknown action")
+    o = db.scalar(select(Offer).where(Offer.id == offer_id).with_for_update())
+    if o is None or not supervises(db, user.id, o.student_id):
+        raise HTTPException(404, "Request not found")
+    db.execute(select(StudentProfile).where(StudentProfile.user_id == o.student_id).with_for_update()).scalar_one()
+    if (o.student_decision != "accepted" or o.review_status != "pending"
+            or db.scalar(select(Placement.id).where(Placement.offer_id == o.id))):
+        raise HTTPException(409, "This placement change is no longer pending.")
+    if action == "reject":
+        if not (data.note or "").strip():
+            raise HTTPException(422, "A reason is required to reject a placement change.")
+        o.review_status, o.review_note = "rejected", data.note
+        notify(db, [o.student_id], "placement", "Placement change rejected",
+               f"Your supervisor rejected the change to {o.role_title} at {o.organisation_name}. Your current placement is unchanged. Note: {data.note}")
+        audit(db, user, "placement.change.reject", "offer", o.id, {"student_id": o.student_id})
+        db.commit()
+        return {"review_status": o.review_status}
+    now = datetime.now(timezone.utc)
+    old = db.scalar(select(Placement).where(Placement.student_id == o.student_id, Placement.status != "cancelled").with_for_update())
+    old_id = None
+    old_org = None
+    old_letter = None
+    if old is not None:
+        old_offer = db.get(Offer, old.offer_id)
+        old_id = old.id
+        if old_offer is not None:
+            old_org = old_offer.organisation_name
+            old_letter = old_offer.letter_stored_name
+        db.delete(old)
+        db.flush()  # remove old placement before deleting its offer and inserting the replacement
+        if old_offer is not None:
+            db.delete(old_offer)
+            db.flush()
+    new = Placement(student_id=o.student_id, offer_id=o.id, status=P.verified.value, verified_by=user.id, verified_at=now)
+    db.add(new)
+    o.review_status = "verified"
+    _set_reg_status(db, o.student_id, P.verified.value)
+    db.flush()
+    notify(db, [o.student_id], "placement", "Placement updated",
+           f"Your supervisor verified your new placement: {o.role_title} at {o.organisation_name}. Your previous placement has been replaced.")
+    audit(db, user, "placement.change.verify", "placement", new.id,
+          {"student_id": o.student_id, "replaced_placement_id": old_id, "replaced_organisation": old_org, "offer_id": o.id})
+    db.commit()
+    if old_letter:
+        (store_dir("offers") / old_letter).unlink(missing_ok=True)
+    return {"status": new.status, "placement_id": new.id, "replaced_placement_id": old_id}
 
 
 @router.post("/coordinator/offers/{offer_id}/reject")

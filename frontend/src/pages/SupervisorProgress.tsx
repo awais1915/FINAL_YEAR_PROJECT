@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { nowLocalInput } from '@/lib/formValidation'
 import {
   Calendar,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
   UserCircle,
 } from 'lucide-react'
 import { Modal } from '@/components/Dialog'
+import { StudentAvatar } from '@/components/Avatar'
 import { FileUpload } from '@/components/FileUpload'
 import { Button } from '@/components/ui/button'
 import { Badge, Card, Input } from '@/components/ui/primitives'
@@ -23,6 +25,7 @@ import { api, downloadFile, tokenStore, uploadWithProgress } from '@/lib/api'
 import { fmtDate, fmtDateTime, label, localToIso } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
 import { useFlash, type FlashState } from '@/lib/useFlash'
+import { initialParam } from '@/lib/query'
 
 const ALL_FILE_TYPES = ['pdf', 'doc', 'docx', 'zip', 'rar', 'ppt', 'pptx', 'xlsx', 'txt']
 
@@ -81,6 +84,7 @@ interface StudentDossier {
     cgpa: number | null
     batch: string | null
     section: string | null
+    has_photo?: boolean
   }
   internship: {
     placement_state: string
@@ -109,7 +113,7 @@ interface QueueItem {
 }
 
 export function SupervisorProgress() {
-  const [tab, setTab] = useState<'tasks' | 'queue'>('tasks')
+  const [tab, setTab] = useState<'tasks' | 'queue'>(() => initialParam('tab', 'tasks', ['tasks', 'queue'] as const))
   const [createOpen, setCreateOpen] = useState(false)
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null)
   const tasks = useApi<{ items: TaskItem[] }>('/api/tasks')
@@ -344,7 +348,7 @@ function CreateTaskModal({
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Due Date &amp; Time</span>
-            <Input name="due_at" type="datetime-local" required className="mt-1" />
+            <Input name="due_at" type="datetime-local" required min={nowLocalInput()} data-error="Choose a date and time in the future." className="mt-1" />
           </label>
           <label className="block">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Maximum File Size (MB)</span>
@@ -864,7 +868,15 @@ export function StudentDossierModal({
               <UserCircle size={17} className="text-primary dark:text-blue-400" />
               <span>Student Profile</span>
             </div>
-            <div className="grid gap-2.5 text-xs sm:grid-cols-2">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+            <StudentAvatar
+              studentId={d.student.id}
+              name={d.student.name}
+              hasPhoto={d.student.has_photo}
+              size={88}
+              className="self-center rounded-2xl sm:self-start"
+            />
+            <div className="grid flex-1 gap-2.5 text-xs sm:grid-cols-2">
               <div>
                 <span className="text-slate-500">Full Name:</span>{' '}
                 <strong className="text-slate-900 dark:text-slate-100">{d.student.name}</strong>
@@ -894,6 +906,7 @@ export function StudentDossierModal({
                   {d.student.email} {d.student.phone ? `· ${d.student.phone}` : ''}
                 </strong>
               </div>
+            </div>
             </div>
           </div>
 

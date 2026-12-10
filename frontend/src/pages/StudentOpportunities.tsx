@@ -14,26 +14,12 @@ import { Badge, Card, Input } from '@/components/ui/primitives'
 import { EmptyState, ErrorBox, LoadingRows } from '@/components/States'
 import { PageHeader, Pill, selectCls } from '@/components/common'
 import { useApi } from '@/lib/useApi'
-import { MODE_LABEL, type Opportunity, type Page } from '@/lib/opportunities'
-
-function resolveOrgLogoUrl(org: Opportunity['organisation']): string | null {
-  if (org.logo_url && org.logo_url.trim()) return org.logo_url.trim()
-  if (org.website_url && org.website_url.trim()) {
-    try {
-      const u = new URL(org.website_url.trim())
-      if (u.hostname && !u.hostname.endsWith('.example') && !u.hostname.endsWith('.local') && !u.hostname.endsWith('.test')) {
-        return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(u.hostname)}&sz=128`
-      }
-    } catch {
-      return null
-    }
-  }
-  return null
-}
+import { MODE_LABEL, orgInitials, resolveOrgLogoUrl, type Opportunity, type Page } from '@/lib/opportunities'
 
 function OrganisationAvatar({ org }: { org: Opportunity['organisation'] }) {
   const [imgFailed, setImgFailed] = useState(false)
   const logoUrl = resolveOrgLogoUrl(org)
+  const initials = orgInitials(org.name)
 
   if (logoUrl && !imgFailed) {
     return (
@@ -51,9 +37,9 @@ function OrganisationAvatar({ org }: { org: Opportunity['organisation'] }) {
   return (
     <div
       aria-label={`${org.name} symbol`}
-      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-primary dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-xs font-bold tracking-wide text-primary dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400"
     >
-      <Building2 size={20} />
+      {initials || <Building2 size={18} />}
     </div>
   )
 }
@@ -191,7 +177,7 @@ export function StudentOpportunities() {
                       <div><dt className="inline font-medium">Duration: </dt><dd className="inline">{o.duration_weeks ? `${o.duration_weeks} weeks (verified)` : 'Not stated'}</dd></div>
                       <div><dt className="inline font-medium">Stipend: </dt><dd className="inline">{o.stipend ?? 'Not stated'}</dd></div>
                       <div className="sm:col-span-2"><dt className="inline font-medium">Eligibility: </dt><dd className="inline">{o.eligibility_status === 'confirmed' && o.eligibility_note ? o.eligibility_note : 'Not stated by the source'}</dd></div>
-                      <div><dt className="inline font-medium">Source: </dt><dd className="inline">{o.source_name === 'manual' ? 'Added by the Coordinator' : o.source_name}</dd></div>
+                      <div><dt className="inline font-medium">Source: </dt><dd className="inline">{o.source_name === 'manual' ? 'Added by the Coordinator' : o.source_name === 'jobicy' ? <a href="https://jobicy.com" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline dark:text-blue-400">Listing via Jobicy</a> : o.source_name}</dd></div>
                     </dl>
                     <div className="flex flex-wrap gap-1.5">
                       {o.required_skills.map((s) => (
@@ -206,7 +192,9 @@ export function StudentOpportunities() {
                     {o.application_method === 'external' && o.application_url ? (
                       <div>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Applications for this opportunity are completed on the organisation&apos;s own website. Opening the link does not submit an application.
+                          {o.source_name === 'jobicy'
+                            ? 'This listing is provided by Jobicy. Applications are completed on the original Jobicy job page. Opening the link does not submit an application.'
+                            : "Applications for this opportunity are completed on the organisation's own website. Opening the link does not submit an application."}
                         </p>
                         <a
                           href={o.application_url}
@@ -251,7 +239,7 @@ export function StudentOpportunities() {
   )
 }
 
-function ApplyBox({ oppId }: { oppId: number }) {
+export function ApplyBox({ oppId }: { oppId: number }) {
   const [consent, setConsent] = useState(false)
   const [note, setNote] = useState('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)

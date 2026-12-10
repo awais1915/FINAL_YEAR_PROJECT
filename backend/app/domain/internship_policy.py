@@ -1,19 +1,26 @@
-"""STRICT internship-only policy for external opportunities (pure Python, no I/O, unit-testable).
+"""Internship policy for external opportunities (pure Python, no I/O, unit-testable).
 
 Rules (see docs/EXTERNAL_SOURCES.md):
-  1. Only internships: the title or the source's own employment type must say intern/internship/trainee; listings the
-     source explicitly types as full-time / part-time / contract / freelance are rejected.
-  2. Duration 6-8 weeks. Read from a structured field first, otherwise from the description. Explicitly outside the
-     range -> rejected. Missing / unclear / ambiguous -> kept as "unverified" (Duration Verification Required) and can
-     never be approved until a Coordinator confirms it. Duration, eligibility and company are NEVER invented.
+  1. Only internships. The source's employment type, the title and the full description are inspected. A listing is
+     rejected as `not_internship` only when none of them indicates an internship (or the title is clearly senior).
+     A title/type conflict (e.g. title "Intern" but type "Full-Time") is kept and flagged for review, not rejected.
+  2. Duration 6-8 weeks. Read from a structured field first, otherwise from the description.
+       * explicitly outside the range (< 6 or > 8 weeks, e.g. "3-6 month internship") -> rejected (`duration_out_of_range`)
+       * missing / unclear / conflicting -> KEPT with status `unverified` ("Duration Verification Required"), sent to the
+         Coordinator Review Queue, and never visible to students until the Coordinator confirms a 6-8 week duration.
   3. Location priority: Islamabad/Rawalpindi (tier 0) > other Pakistani cities (tier 1) > international remote (tier 2).
-  4. International remote listings are accepted only when the source says applicants from Pakistan may apply
-     (Pakistan, Worldwide, Anywhere, Asia ...). Otherwise rejected.
+  4. Pakistan eligibility is never assumed:
+       * confirmed      - the source names Pakistan, or says Worldwide / Anywhere / all countries
+       * unconfirmed    - broad regions (APAC, Asia, EMEA, "international") or no region at all -> kept and flagged
+       * not eligible   - the source restricts the role to named countries/regions that exclude Pakistan -> rejected
+                          (`region_excludes_pakistan`; this is the source's own statement, not an assumption)
+  5. Work modes: Remote, Hybrid and On-site are detected from structured fields or listing text whenever provided.
+Duration, eligibility, stipend and company are NEVER invented.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 MIN_WEEKS, MAX_WEEKS = 6, 8
@@ -24,18 +31,49 @@ VERIFIED, UNVERIFIED, OUT_OF_RANGE = "verified", "unverified", "out_of_range"
 _INTERN = re.compile(r"\b(intern|interns|internship|internships|trainee|trainees|traineeship)\b", re.I)
 _NON_INTERN_TYPES = re.compile(r"full[- ]?time|part[- ]?time|contract|freelance|permanent|temporary|seasonal", re.I)
 _SENIOR_TITLE = re.compile(r"\b(senior|sr\.?|lead|principal|head of|director|manager)\b", re.I)
+# Description wording that describes THIS role as an internship (not "we also offer internships" in a footer).
+_DESC_INTERN = re.compile(
+    r"\b(?:this|our|the|an?|paid|unpaid|remote|summer|winter)\s+(?:\w+\s+){0,3}?(?:internship|traineeship)\b"
+    r"(?:\s+(?:program(?:me)?|position|role|opportunit(?:y|ies)|is|will|lasts?|runs?))?"
+    r"|\b(?:internship|traineeship)\s+(?:program(?:me)?|position|role|opportunity)\b", re.I)
 
 
-def is_internship(title: str, employment_types: list[str] | None = None) -> tuple[bool, str]:
+@dataclass
+class InternshipCheck:
+    ok: bool
+    basis: str
+    flag: str | None = None  # set when the listing is kept but the classification needs a human look
+
+
+def check_internship(title: str, employment_types: list[str] | None = None, description: str = "") -> InternshipCheck:
+    """Inspect type, title and full description. Only a *confirmed* non-internship returns ok=False."""
     types = " ".join(employment_types or [])
-    says_intern_type = bool(_INTERN.search(types))
-    if not (_INTERN.search(title or "") or says_intern_type):
-        return False, "title/type does not say internship"
-    if _SENIOR_TITLE.search(title or ""):
-        return False, "senior title"
-    if employment_types and not says_intern_type and _NON_INTERN_TYPES.search(types):
-        return False, f"source types it as {types}"
-    return True, "title/type says internship"
+    type_says = bool(_INTERN.search(types))
+    title_says = bool(_INTERN.search(title or ""))
+    desc_says = bool(_DESC_INTERN.search(description or ""))
+    if _SENIOR_TITLE.search(title or "") and not type_says:
+        return InternshipCheck(False, "senior title")
+    if type_says and title_says:
+        return InternshipCheck(True, "source type and title say internship")
+    if type_says:
+        return InternshipCheck(True, "source employment type is internship")
+    if title_says:
+        if employment_types and _NON_INTERN_TYPES.search(types) and not desc_says:
+            return InternshipCheck(True, f"title says internship but source types it as {types}", "type_conflict")
+        return InternshipCheck(True, "title says internship")
+    if desc_says:
+        if employment_types and _NON_INTERN_TYPES.search(types):
+            return InternshipCheck(False, f"source types it as {types}; internship only mentioned in the description")
+        return InternshipCheck(True, "description describes the role as an internship", "internship_inferred_from_description")
+    if employment_types and _NON_INTERN_TYPES.search(types):
+        return InternshipCheck(False, f"source types it as {types}")
+    return InternshipCheck(False, "type, title and description do not indicate an internship")
+
+
+def is_internship(title: str, employment_types: list[str] | None = None, description: str = "") -> tuple[bool, str]:
+    """Backwards-compatible wrapper used by imports and older callers."""
+    c = check_internship(title, employment_types, description)
+    return c.ok, c.basis
 
 
 # ---------------------------------------------------------------------------------------------------------- duration
@@ -117,59 +155,110 @@ _TIER0 = ("islamabad", "rawalpindi")
 _TIER1 = ("pakistan", "lahore", "karachi", "peshawar", "faisalabad", "multan", "quetta", "sialkot", "gujranwala",
           "abbottabad", "bahawalpur", "sargodha", "gujrat", "sukkur", "mardan", "wah cantt", "murree", "taxila")
 _REMOTE = re.compile(r"\b(remote|work from home|wfh|virtual|anywhere|telecommut\w*)\b", re.I)
-_ELIGIBLE_GEO = re.compile(r"\b(pakistan|worldwide|anywhere|global|international|asia|south asia|apac|any location|all countries)\b", re.I)
+_HYBRID = re.compile(r"\b(hybrid)\b", re.I)
+_ONSITE = re.compile(r"\b(on[- ]?site|in[- ]?office|office[- ]?based|in[- ]?person)\b", re.I)
+# The source explicitly says applicants from anywhere / Pakistan may apply.
+_CONFIRMED_GEO = re.compile(r"\b(pakistan|worldwide|world[- ]?wide|anywhere|global(?:ly)?|any location|all countries|any country)\b", re.I)
+# Broad regions that MAY include Pakistan but do not say so: kept, flagged as unconfirmed.
+_BROAD_GEO = re.compile(r"\b(apac|asia(?:[- ]pacific)?|south asia|emea|international|middle east|mena|gcc|global south)\b", re.I)
+
+
+def detect_work_mode(explicit_mode: str | None, title: str = "", description: str = "", location: str | None = None,
+                     employment_types: list[str] | None = None) -> str:
+    """Resolve work mode ('remote' | 'hybrid' | 'onsite' | 'unknown') from explicit fields or listing text."""
+    em = (explicit_mode or "").strip().lower()
+    if em in {"remote", "hybrid", "onsite"}:
+        return em
+    if em in {"on-site", "on_site", "in-office", "office"}:
+        return "onsite"
+    if em in {"virtual", "wfh"}:
+        return "remote"
+    hay = " ".join([title or "", " ".join(employment_types or []), location or "", (description or "")[:1500]])
+    if _HYBRID.search(hay):
+        return "hybrid"
+    if _REMOTE.search(hay):
+        return "remote"
+    if _ONSITE.search(hay):
+        return "onsite"
+    loc = (location or "").lower()
+    if any(c in loc for c in _TIER0) or any(c in loc for c in _TIER1):
+        return "onsite"
+    return "unknown"
 
 
 @dataclass
 class Place:
     accepted: bool
-    tier: int | None  # 0 Islamabad/Rawalpindi, 1 other Pakistan, 2 international remote eligible for Pakistan
-    eligibility: str  # confirmed | unknown | not_eligible
+    tier: int | None  # 0 Islamabad/Rawalpindi, 1 other Pakistan, 2 international remote / unknown location
+    eligibility: str  # confirmed | unconfirmed | not_eligible
     note: str
     remote: bool
+
+
+CONFIRMED, UNCONFIRMED, NOT_ELIGIBLE = "confirmed", "unconfirmed", "not_eligible"
 
 
 def classify_place(location: str | None, geo: str | None = None, text: str = "") -> Place:
     loc = (location or "").lower()
     remote = bool(_REMOTE.search(f"{location or ''} {geo or ''}"))
     if any(c in loc for c in _TIER0):
-        return Place(True, 0, "confirmed", f"Located in {location}", remote)
+        return Place(True, 0, CONFIRMED, f"Located in {location}", remote)
     if any(c in loc for c in _TIER1) or ("hyderabad" in loc and "pakistan" in loc):
-        return Place(True, 1, "confirmed", f"Located in {location}", remote)
+        return Place(True, 1, CONFIRMED, f"Located in {location}", remote)
+    region = (geo or location or "").strip()
+    m = re.search(r"[^.]{0,80}\bpakistan\b[^.]{0,60}", text or "", re.I)
+    if m and re.search(r"eligible|open to|apply|applicants|candidates|from|based in", m.group(0), re.I):
+        return Place(True, 2, CONFIRMED, "Description mentions Pakistan: " + re.sub(r"\s+", " ", m.group(0)).strip(), True)
+    if region and _CONFIRMED_GEO.search(region):
+        return Place(True, 2, CONFIRMED, f"Source lists '{region}' as the eligible region", True)
+    if not region or re.fullmatch(r"(?i)(fully\s+)?remote", region):
+        return Place(True, 2, UNCONFIRMED, "Location / eligible region not stated by the source; Pakistan eligibility not confirmed", remote or not region)
+    if _BROAD_GEO.search(region):
+        return Place(True, 2, UNCONFIRMED, f"Source region '{region}' may include Pakistan but does not say so; verify before publishing", True)
     if remote or geo:
-        region = geo or location or ""
-        if re.search(r"\bpakistan\b", region, re.I) or _ELIGIBLE_GEO.search(region):
-            return Place(True, 2, "confirmed", f"Source lists '{region.strip()}' as an eligible region", True)
-        m = re.search(r"[^.]{0,80}\bpakistan\b[^.]{0,60}", text or "", re.I)
-        if m and re.search(r"eligible|open to|apply|applicants|candidates|from", m.group(0), re.I):
-            return Place(True, 2, "confirmed", "Description mentions Pakistan: " + re.sub(r"\s+", " ", m.group(0)).strip(), True)
-        return Place(False, None, "unknown" if not geo and not location else "not_eligible",
-                     f"Remote listing; applicants from Pakistan not confirmed (region: {region.strip() or 'not stated'})", True)
-    return Place(False, None, "not_eligible", f"Outside Pakistan and not remote ({location or 'location not stated'})", False)
+        return Place(False, None, NOT_ELIGIBLE, f"Source restricts the role to '{region}', which does not include Pakistan", True)
+    return Place(False, None, NOT_ELIGIBLE, f"On-site outside Pakistan ({region})", False)
 
 
 # ---------------------------------------------------------------------------------------------------------- verdict
+# Automatic rejections (each is a confirmed fact from the listing, never a guess).
+REJECT_NOT_INTERNSHIP = "not_internship"
+REJECT_DURATION = "duration_out_of_range"
+REJECT_REGION = "region_excludes_pakistan"
+# Review flags: the record is kept as pending_review and a Coordinator must check it.
+FLAG_DURATION = "duration_verification_required"
+FLAG_ELIGIBILITY = "eligibility_unconfirmed"
+
+
 @dataclass
 class Verdict:
     accepted: bool
-    reason: str | None  # not_internship | duration_out_of_range | not_eligible
+    reason: str | None  # rejection reason (see REJECT_*) when not accepted
     detail: str
     duration: Duration | None = None
     place: Place | None = None
+    flags: list[str] = field(default_factory=list)  # review flags when accepted
 
 
 def evaluate(title: str, employment_types: list[str] | None, description: str, location: str | None, geo: str | None,
              structured_weeks: float | None = None) -> Verdict:
-    ok, why = is_internship(title, employment_types)
-    if not ok:
-        return Verdict(False, "not_internship", why)
+    chk = check_internship(title, employment_types, description)
+    if not chk.ok:
+        return Verdict(False, REJECT_NOT_INTERNSHIP, chk.basis)
     dur = extract_duration(title, description, structured_weeks)
     if dur.status == OUT_OF_RANGE:
-        return Verdict(False, "duration_out_of_range", dur.basis, dur)
+        return Verdict(False, REJECT_DURATION, dur.basis, dur)
     place = classify_place(location, geo, f"{title}. {description}")
     if not place.accepted:
-        return Verdict(False, "not_eligible", place.note, dur, place)
-    return Verdict(True, None, "accepted", dur, place)
+        return Verdict(False, REJECT_REGION, place.note, dur, place)
+    flags = []
+    if dur.status != VERIFIED or not duration_is_valid(dur.weeks):
+        flags.append(FLAG_DURATION)
+    if place.eligibility != CONFIRMED:
+        flags.append(FLAG_ELIGIBILITY)
+    if chk.flag:
+        flags.append(chk.flag)
+    return Verdict(True, None, "accepted" if not flags else "kept for Coordinator review: " + ", ".join(flags), dur, place, flags)
 
 
 FRESH_DAYS_DEFAULT = 60

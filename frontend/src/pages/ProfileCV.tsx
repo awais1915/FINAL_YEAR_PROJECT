@@ -11,6 +11,7 @@ import {
   UserCircle,
 } from 'lucide-react'
 import { ConfirmDialog } from '@/components/Dialog'
+import { PHOTO_CHANGED_EVENT } from '@/components/Avatar'
 import { FileUpload, type UploadStatus } from '@/components/FileUpload'
 import { Button } from '@/components/ui/button'
 import { Badge, Card, Input } from '@/components/ui/primitives'
@@ -209,6 +210,7 @@ function ProfilePhotoAndAcademicCard({
       await uploadWithProgress('/api/student/profile/photo', fd)
       flash.ok('Profile picture updated.')
       setPhotoVer((v) => v + 1)
+      window.dispatchEvent(new Event(PHOTO_CHANGED_EVENT))
       onChanged()
     } catch (e) {
       flash.fail(e)
@@ -224,6 +226,7 @@ function ProfilePhotoAndAcademicCard({
       await api('/api/student/profile/photo', { method: 'DELETE' })
       flash.ok('Profile picture removed.')
       setConfirmRemove(false)
+      window.dispatchEvent(new Event(PHOTO_CHANGED_EVENT))
       onChanged()
     } catch (e) {
       flash.fail(e)
@@ -381,6 +384,7 @@ function PersonalAndPreferencesForm({
             <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Phone Number</span>
             <Input
               name="phone"
+              pattern="[0-9+\-\s\(\)]*" maxLength={30} title="Use digits, spaces, +, - and brackets only." data-label="Phone number"
               defaultValue={p.phone ?? ''}
               placeholder="e.g. +92 300 1234567"
               className="mt-1"

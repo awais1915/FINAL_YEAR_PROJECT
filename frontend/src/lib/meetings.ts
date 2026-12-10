@@ -21,6 +21,12 @@ export interface MeetingItem {
   host?: { id: number; name: string } | null
   participant_count?: number
   action_items?: { id: number; text: string; due_date: string | null; done: boolean }[]
+  // Coordinator oversight fields (only returned to the Coordinator)
+  supervisor?: { id: number; name: string } | null
+  sections?: string[]
+  section_ids?: number[]
+  invited_count?: number
+  in_room_count?: number
 }
 
 export interface JoinAllowed {
@@ -30,6 +36,7 @@ export interface JoinAllowed {
   room: string
   identity: string
   is_host: boolean
+  role?: 'coordinator'
   permissions: { screen_share: boolean; chat: boolean }
   token_expires_in: number
 }
@@ -40,7 +47,7 @@ export interface ParticipantRow {
   user_id: number
   identity: string
   name: string
-  role: 'host' | 'participant'
+  role: 'host' | 'participant' | 'observer'
   status: string
   hand_raised: boolean
   in_room: boolean
@@ -76,3 +83,37 @@ export function mediaErrorMessage(e: unknown): string {
   if (name === 'NotReadableError' || name === 'AbortError') return 'The camera or microphone is being used by another application.'
   return 'The camera or microphone could not be started.'
 }
+
+export interface DeviceOption { value: string; label: string }
+
+/** Clean device list for a <select>. Chrome/Edge (especially on Windows) add two pseudo-devices, `default`
+ *  ("Default - Microphone (Realtek…)") and `communications` ("Communications - …"), that duplicate a real device.
+ *  We show ONE "System default (…)" entry (value '') followed by each real device once, with readable names. */
+export function deviceOptions(devs: MediaDeviceInfo[], kind: MediaDeviceKind, noun: string): DeviceOption[] {
+  const ofKind = devs.filter((d) => d.kind === kind)
+  const sysDefault = ofKind.find((d) => d.deviceId === 'default')
+  const real = ofKind.filter((d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+  const seen = new Set<string>()
+  const out: DeviceOption[] = []
+  const defName = sysDefault?.label.replace(/^Default\s*-\s*/i, '').trim()
+  out.push({ value: '', label: defName ? `System default (${shortDeviceName(defName)})` : 'System default' })
+  real.forEach((d, i) => {
+    if (seen.has(d.deviceId)) return
+    seen.add(d.deviceId)
+    out.push({ value: d.deviceId, label: d.label ? shortDeviceName(d.label) : `${noun} ${i + 1}` })
+  })
+  return out
+}
+
+/** "Microphone Array (Realtek(R) Audio) (0bda:4c0c)" -> "Microphone Array (Realtek(R) Audio)": drop USB vendor:product ids. */
+export function shortDeviceName(label: string): string {
+  return label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, '').trim() || label
+}
+
+/** Speaker choice works only where the browser supports HTMLMediaElement.setSinkId (Chrome, Edge; not Safari/older Firefox). */
+export const canPickSpeaker = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype
+
+/** Dark select styling that also makes the native dropdown list dark and readable (Windows Chrome draws options
+ *  with the page colours; white text on the default white list was invisible). */
+export const DARK_SELECT = 'h-10 w-full cursor-pointer rounded-xl border border-white/15 bg-[#151b2b] px-3 text-sm text-white outline-none [color-scheme:dark] hover:border-white/30 focus:border-blue-500 disabled:cursor-not-allowed disabled:opacity-60'
+export const DARK_OPTION = 'bg-[#151b2b] text-white'

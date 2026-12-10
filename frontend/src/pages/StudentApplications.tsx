@@ -9,6 +9,7 @@ import { api } from '@/lib/api'
 import { fmtDate, fmtDateTime, label } from '@/lib/format'
 import { useApi } from '@/lib/useApi'
 import { useFlash } from '@/lib/useFlash'
+import { initialParam } from '@/lib/query'
 
 interface AppItem {
   id: number
@@ -37,7 +38,7 @@ export function StudentApplications() {
   const flash = useFlash()
 
   const [q, setQ] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState(() => initialParam<string>('status', ''))
   const [detailApp, setDetailApp] = useState<AppItem | null>(null)
   const [editApp, setEditApp] = useState<AppItem | null>(null)
   const [withdrawApp, setWithdrawApp] = useState<AppItem | null>(null)

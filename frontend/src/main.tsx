@@ -5,6 +5,9 @@ import App from './App.tsx'
 import { AuthProvider } from '@/lib/auth'
 import { ThemeProvider } from '@/lib/theme'
 import './index.css'
+import { installFormValidation } from '@/lib/formValidation'
+
+installFormValidation()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

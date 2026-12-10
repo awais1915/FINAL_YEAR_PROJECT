@@ -4,8 +4,11 @@ from __future__ import annotations
 from datetime import datetime
 from pydantic import BaseModel, Field
 
+from app.validation import TRIMMED
+
 
 class ChatAskIn(BaseModel):
+    model_config = TRIMMED
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: int | None = None      # omitted = start a new conversation (ownership is always re-checked on the server)
 
@@ -67,6 +70,14 @@ class ConversationRename(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
+class ConnectionOut(BaseModel):
+    state: str                  # connected | unverified | model_missing | unavailable | error | not_configured
+    message: str
+    model: str = ""             # actual model name, only when the provider confirmed it
+    checked_at: str
+    latency_ms: int | None = None
+
+
 class ChatStatusOut(BaseModel):
     provider: str
     model: str
@@ -75,3 +86,4 @@ class ChatStatusOut(BaseModel):
     note: str
     assistant_name: str
     role: str
+    connection: ConnectionOut | None = None   # present when the caller asked for a live check

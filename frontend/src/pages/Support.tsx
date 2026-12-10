@@ -29,7 +29,7 @@ export function Support() {
 
   return (
     <div className="space-y-6">
-      <PageHeader icon={<LifeBuoy className="text-primary dark:text-blue-400" size={24} />} title={student ? 'Report an Issue' : 'Student Issues'} hint={student ? 'Problems at your internship or with the system? Tell us here.' : 'Issues reported by students assigned to you.'} />
+      <PageHeader icon={<LifeBuoy className="text-primary dark:text-blue-400" size={24} />} title={student ? 'Report an Issue' : 'Student Issues'} hint={student ? 'Problems at your internship or with the system? Tell us here.' : user?.role === 'coordinator' ? 'Issues reported by students across all sections.' : 'Issues reported by students assigned to you.'} />
       <Flash flash={flash} />
       {student && (
         <Card className="p-5"><form onSubmit={report} className="space-y-2 text-sm">

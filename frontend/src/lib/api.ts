@@ -78,10 +78,12 @@ export async function downloadFile(path: string, filename: string): Promise<void
   const token = tokenStore.get()
   const res = await fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
   if (!res.ok) throw new ApiError(res.status, res.status === 404 ? 'File not available' : 'Download failed')
+  // Prefer the server's name (it knows the batch/section/meeting); fall back to the caller's name.
+  const fromServer = /filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition') ?? '')?.[1]
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url
-  a.download = filename
+  a.download = fromServer && fromServer !== 'export.csv' ? fromServer : filename
   a.click()
   URL.revokeObjectURL(url)
 }

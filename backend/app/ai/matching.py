@@ -166,3 +166,58 @@ def rank(profile: dict, prefs: dict, opps: list[dict], backend: Backend, cfg: Ma
     return {"results": results, "learned_ranker_version": learned_version,
             "model": {"matcher": MATCHER_VERSION, "similarity_backend": backend.name, "backend_version": backend.version},
             "config": cfg.as_dict(), "score_meaning": SCORE_MEANING}
+
+
+# ----------------------------------------------------------------------------- insights (pure, unit-tested)
+def match_summary(results: list[dict]) -> dict:
+    """Counts over the scored results. Bands: strong >= 70, good 50-69, low < 50 (relevance, not probability)."""
+    scored = [r["score"] for r in results if r["score"] is not None]
+    elig = [r for r in results if r["eligibility"]["eligible"]]
+    return {"total": len(results), "eligible": len(elig),
+            "strong": sum(1 for s in scored if s >= 70), "good": sum(1 for s in scored if 50 <= s < 70),
+            "low": sum(1 for s in scored if s < 50), "unscored": len(results) - len(scored),
+            "average": round(sum(scored) / len(scored), 1) if scored else None, "best": max(scored) if scored else None}
+
+
+def skill_gaps(results: list[dict], titles: dict[int, str] | None = None, top: int = 8) -> list[dict]:
+    """Which missing REQUIRED skills appear in the most eligible matches, and how many matches each one would
+    complete (it is the only required skill still missing). Ordered by impact; computed only from listed skills."""
+    titles = titles or {}
+    agg: dict[str, dict] = {}
+    for r in results:
+        if not r["eligibility"]["eligible"]:
+            continue
+        miss = r["missing_required"]
+        for s in miss:
+            k = s.lower()
+            a = agg.setdefault(k, {"skill": s, "opportunities": 0, "would_complete": 0, "examples": []})
+            a["opportunities"] += 1
+            a["would_complete"] += int(len(miss) == 1)
+            if len(a["examples"]) < 3 and r["opportunity_id"] in titles:
+                a["examples"].append(titles[r["opportunity_id"]])
+    return sorted(agg.values(), key=lambda a: (-a["would_complete"], -a["opportunities"], a["skill"].lower()))[:top]
+
+
+def profile_readiness(profile: dict, prefs: dict) -> dict:
+    """What the matcher can use from the confirmed profile. Each missing item lowers what can be scored."""
+    checks = [
+        ("skills", "At least 5 confirmed skills", len(profile.get("skills") or []) >= 5, "Skills drive 50% of the score."),
+        ("projects", "At least one project described", bool(profile.get("projects")), "Projects give evidence and improve text similarity."),
+        ("experience", "Experience or certifications listed", bool(profile.get("experience") or profile.get("certifications")), "Improves text similarity."),
+        ("domains", "Preferred domains set", bool(prefs.get("domains")), "Needed for the preference score."),
+        ("work_modes", "Preferred work modes set", bool(prefs.get("work_modes")), "Needed for the preference score."),
+        ("locations", "Preferred locations set", bool(prefs.get("locations")), "Used for on-site and hybrid roles."),
+    ]
+    done = sum(1 for c in checks if c[2])
+    return {"percent": round(100 * done / len(checks)), "skills_count": len(profile.get("skills") or []),
+            "items": [{"key": k, "label": lbl, "done": ok, "why": why} for k, lbl, ok, why in checks]}
+
+
+def custom_config(w_skill: float | None, w_semantic: float | None, w_preference: float | None) -> MatchConfig:
+    """Student-tuned weights (what-if view). Each in [0,1]; at least one > 0; renormalised by score_one."""
+    base = MatchConfig()
+    vals = [base.w_skill if w_skill is None else w_skill, base.w_semantic if w_semantic is None else w_semantic,
+            base.w_preference if w_preference is None else w_preference]
+    if any(v < 0 or v > 1 for v in vals) or sum(vals) <= 0:
+        raise ValueError("Each weight must be between 0 and 1 and at least one must be above 0.")
+    return MatchConfig(w_skill=vals[0], w_semantic=vals[1], w_preference=vals[2])

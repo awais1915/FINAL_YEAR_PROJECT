@@ -2,7 +2,7 @@ import time
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,10 +10,11 @@ from app.audit import audit
 from app.auth_microsoft import MicrosoftAuthProvider, MicrosoftNotConfigured
 from app.auth_provider import LocalAuthProvider
 from app.core.config import settings
-from app.core.security import create_access_token
+from app.core.security import create_access_token, hash_password, verify_password
 from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.models import Role, User
+from app.validation import clean_email
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 provider = LocalAuthProvider()
@@ -36,9 +37,14 @@ def _check_throttle(key: str) -> None:
 
 
 class LoginIn(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=320)
+    password: str = Field(min_length=1, max_length=128)
     role: Role | None = None  # a request, never proof: the stored role decides
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:  # trims, lower-cases and checks the format; never counted as a failed attempt
+        return clean_email(v)
 
 
 class DemoLoginIn(BaseModel):
@@ -116,6 +122,41 @@ def demo_login(data: DemoLoginIn, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
     return user
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str | None = Field(None, max_length=128)  # when sent, it must match (the UI always sends it)
+
+    @model_validator(mode="after")
+    def _match(self):
+        if self.confirm_password is not None and self.confirm_password != self.new_password:
+            raise ValueError("New password and confirmation do not match.")
+        return self
+
+
+@router.post("/change-password")
+def change_password(data: ChangePasswordIn, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Signed-in user changes their own password. Requires the current password; plaintext is never stored or logged."""
+    if not user.password_hash:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This account signs in with Microsoft; change the password in your Microsoft account.")
+    key = _throttle_key(request, f"pwchange:{user.id}")
+    _check_throttle(key)
+    if not verify_password(data.current_password, user.password_hash):
+        _FAILS[key].append(time.time())
+        audit(db, user, "auth.password_change_failed", "user", user.id)
+        db.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Current password is incorrect.")
+    if data.new_password == data.current_password:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "New password must be different from the current password.")
+    if not (any(c.isalpha() for c in data.new_password) and any(c.isdigit() for c in data.new_password)):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "New password must contain at least one letter and one number.")
+    user.password_hash = hash_password(data.new_password)
+    _FAILS.pop(key, None)
+    audit(db, user, "auth.password_changed", "user", user.id)
+    db.commit()
+    return {"ok": True, "message": "Password changed successfully."}
 
 
 @router.get("/microsoft/status")

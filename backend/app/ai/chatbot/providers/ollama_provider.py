@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-from app.ai.chatbot.providers.base import ProviderError, ProviderInfo
+from app.ai.chatbot.providers.base import Health, ProviderError, ProviderInfo
 
 
 class OllamaProvider:
@@ -35,3 +36,23 @@ class OllamaProvider:
         if not text:
             raise ProviderError("empty", "The AI model returned an empty answer.")
         return text
+
+    def check(self, timeout: float = 3.0) -> Health:
+        """GET /api/tags lists the installed models; no prompt is sent."""
+        t0 = time.monotonic()
+        try:
+            with self.opener(urllib.request.Request(f"{self.base}/api/tags", method="GET"), timeout=timeout) as r:
+                body = json.loads(r.read(1_000_000).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return Health("error", f"Ollama answered with HTTP {e.code}.")
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+            return Health("unavailable", "Ollama is not running or cannot be reached.")
+        except ValueError:
+            return Health("error", "Ollama returned an unreadable response.")
+        ms = int((time.monotonic() - t0) * 1000)
+        names = [str(m.get("name") or m.get("model") or "") for m in (body.get("models") or []) if isinstance(m, dict)]
+        want = self.model if ":" in self.model else f"{self.model}:latest"
+        found = next((n for n in names if n == self.model or n == want), None)
+        if found is None:
+            return Health("model_missing", f"Ollama is running but the model '{self.model}' is not installed. Run: ollama pull {self.model}", latency_ms=ms)
+        return Health("connected", "Local model is ready.", model=found, latency_ms=ms)

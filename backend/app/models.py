@@ -37,6 +37,7 @@ class StudentProfile(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     reg_no: Mapped[str] = mapped_column(String(30), unique=True)
     department: Mapped[str] = mapped_column(String(100), default="Software Engineering")
+    academic_cohort: Mapped[str | None] = mapped_column(String(60))  # Academic intake cohort, e.g. 'Fall 2024', 'Spring 2024'
     semester: Mapped[int | None] = mapped_column(Integer)
     cgpa: Mapped[float | None] = mapped_column(Numeric(3, 2))
     phone: Mapped[str | None] = mapped_column(String(30))
@@ -53,6 +54,7 @@ class SupervisorProfile(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     department: Mapped[str] = mapped_column(String(100), default="Software Engineering")
     designation: Mapped[str | None] = mapped_column(String(100))
+    phone: Mapped[str | None] = mapped_column(String(30))
     # Maximum concurrently assigned students; NULL = no limit configured (never assumed).
     max_students: Mapped[int | None] = mapped_column(Integer)
     user: Mapped[User] = relationship(back_populates="supervisor_profile")
@@ -107,14 +109,20 @@ class Batch(Base):
 
 
 class Section(Base):
-    """A group of registered students inside one session. batch_id is NULL for mixed-batch sections."""
+    """A group of registered students inside one session/internship batch. Every section has an assigned supervisor,
+    and a supervisor cannot be assigned to multiple sections within the same internship batch."""
 
     __tablename__ = "sections"
-    __table_args__ = (UniqueConstraint("session_id", "name", name="uq_section_session_name"),)
+    __table_args__ = (
+        UniqueConstraint("session_id", "name", name="uq_section_session_name"),
+        Index("uq_section_batch_supervisor", "batch_id", "supervisor_id", unique=True,
+              postgresql_where=text("batch_id IS NOT NULL AND supervisor_id IS NOT NULL")),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     session_id: Mapped[int] = mapped_column(ForeignKey("academic_sessions.id"), index=True)
     batch_id: Mapped[int | None] = mapped_column(ForeignKey("batches.id", ondelete="SET NULL"))
+    supervisor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     name: Mapped[str] = mapped_column(String(60))
     capacity: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -288,7 +296,7 @@ class Opportunity(Base):
     duration_status: Mapped[str] = mapped_column(String(15), default="unverified", server_default="unverified")  # verified | unverified
     duration_basis: Mapped[str | None] = mapped_column(Text)  # exact source text (or coordinator evidence) behind the duration
     duration_source: Mapped[str | None] = mapped_column(String(20))  # structured | description | coordinator
-    eligibility_status: Mapped[str] = mapped_column(String(15), default="unknown", server_default="unknown")  # confirmed | unknown
+    eligibility_status: Mapped[str] = mapped_column(String(15), default="unknown", server_default="unknown")  # confirmed | unconfirmed | not_eligible (legacy rows: unknown)
     eligibility_note: Mapped[str | None] = mapped_column(String(400))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -516,6 +524,20 @@ class MeetingParticipant(Base):
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class MeetingAttendanceSession(Base):
+    """One continuous stay in a meeting room: a row per join, closed on leave / removal / meeting end. Gives the real
+    join, leave and rejoin times for the attendance sheet (MeetingParticipant only keeps the first and the latest)."""
+
+    __tablename__ = "meeting_attendance_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(12))  # left | ended | removed | dropped (connection lost, then rejoined)
+
+
 class MeetingMessage(Base):
     __tablename__ = "meeting_messages"
 
@@ -692,4 +714,4 @@ class SyncRun(Base):
     duplicates: Mapped[int] = mapped_column(Integer, default=0)
     invalid: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(String(300))
-    stats: Mapped[dict | None] = mapped_column(JSONB)  # filter breakdown: not_internship, duration_out_of_range, not_eligible, needs_duration
+    stats: Mapped[dict | None] = mapped_column(JSONB)  # summary, skip_reasons, review_flags, fetch meta, per-record decisions (services/sync.py)

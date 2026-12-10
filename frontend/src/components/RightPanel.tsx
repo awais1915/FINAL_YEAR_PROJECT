@@ -26,13 +26,13 @@ const Empty = ({ text }: { text: string }) => <p className="rounded-xl bg-slate-
 
 /** Live side panel shown next to the dashboards (real data only; each list has an empty state). */
 export function RightPanel({ role }: { role: Role }) {
-  const hasMeetings = role !== 'coordinator'      // the Coordinator has no student-meeting module
+  const hasMeetings = true                         // the Coordinator sees all sections' meetings (joining is optional)
   const meetings = useApi<{ items: Meet[] }>(hasMeetings ? '/api/meetings?when=upcoming' : null)
   const notifs = useApi<{ items: Notif[] }>('/api/notifications')
   const anns = useApi<{ items: Ann[] }>('/api/announcements')
 
   return (
-    <aside className="hidden w-80 shrink-0 xl:block" aria-label="Activity">
+    <aside className="hidden w-80 shrink-0 2xl:block" aria-label="Activity">
       <Card className="sticky top-20 max-h-[calc(100vh-6rem)] space-y-6 overflow-y-auto p-5">
         {hasMeetings && (
           <Section title="Upcoming meetings" icon={<CalendarDays size={15} className="text-primary dark:text-blue-400" />} to={`/${role}/meetings`}>

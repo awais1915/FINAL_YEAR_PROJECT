@@ -1,15 +1,17 @@
-import { Bot, ChevronRight, MessageSquare, Pencil, Plus, Search, Send, Trash2 } from 'lucide-react'
+import { Bot, ChevronRight, MessageSquare, Pencil, Plus, Search, Send, Trash2, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ChatMessage, TypingIndicator, AssistantAvatar } from '@/components/chat/ChatParts'
 import { ConfirmDialog, PromptDialog } from '@/components/Dialog'
 import { useAuth } from '@/lib/auth'
 import { fmtDateTime } from '@/lib/format'
+import { modelDotClass, useModelStatus } from '@/lib/useModelStatus'
 import { useChatbot, type Conversation } from '@/lib/useChatbot'
 
 /** Full-page AI assistant. The assistant is chosen from the signed-in role on the server; there is no role switch. */
 export function ChatPage() {
   const { user } = useAuth()
   const bot = useChatbot(user?.id)
+  const ms = useModelStatus(!!user)
   const [text, setText] = useState('')
   const [q, setQ] = useState('')
   const [listOpen, setListOpen] = useState(false)
@@ -54,9 +56,14 @@ export function ChatPage() {
         <header className="flex items-center gap-3 bg-navy px-4 py-3 text-white">
           <button onClick={() => setListOpen(!listOpen)} aria-label="Show conversations" className="rounded-lg p-1.5 hover:bg-white/10 md:hidden"><MessageSquare size={18} /></button>
           <span className="relative"><span className="inline-flex h-10 w-10 items-center justify-center rounded-full ring-2 ring-white/80"><Bot size={20} /></span>
-            <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-navy ${bot.status?.configured ? 'bg-emerald-400' : 'bg-amber-400'}`} title={bot.status?.configured ? 'AI model connected' : 'AI model not connected'} /></span>
-          <div className="min-w-0"><h1 className="truncate text-base font-semibold">{name}</h1>
-            <p className="truncate text-xs text-blue-200">{bot.status?.configured ? `AI model: ${bot.status.is_local ? 'local' : bot.status.provider} · ${bot.status.model}` : 'AI model not connected: database summaries and policy excerpts only'}</p></div>
+            <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-navy ${modelDotClass(ms.state)}`} title={`AI Model: ${ms.label}`} /></span>
+          <div className="min-w-0 flex-1"><h1 className="truncate text-base font-semibold">{name}</h1>
+            <p className="truncate text-xs text-blue-200" role="status" title={ms.message || undefined}>
+              AI Model: <span className="font-medium text-white">{ms.label}</span>
+              {ms.state === 'connected' && ms.model && <> · Model: <span className="font-medium text-white">{ms.model}</span></>}
+              {ms.state !== 'connected' && ms.state !== 'checking' && <span className="hidden sm:inline"> · {ms.message || 'answers use database summaries and policy excerpts only'}</span>}
+            </p></div>
+          <button onClick={ms.recheck} aria-label="Check AI model connection again" title="Check again" className="rounded-lg p-1.5 hover:bg-white/10"><RefreshCw size={16} className={ms.state === 'checking' ? 'animate-spin' : ''} /></button>
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-live="polite">

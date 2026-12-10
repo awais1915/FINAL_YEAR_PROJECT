@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { FileText } from 'lucide-react'
 import { ConfirmDialog } from '@/components/Dialog'
+import { GradePill, type Grade } from '@/components/grade'
 import { Button } from '@/components/ui/button'
 import { Card, Input } from '@/components/ui/primitives'
 import { ErrorBox, LoadingRows } from '@/components/States'
@@ -14,7 +15,7 @@ import { useStudents } from '@/lib/useStudents'
 
 interface Result {
   weights: Record<string, number>; pass_percent: number; complete: boolean; weighted_percent: number | null; partial_percent: number
-  passed: boolean | null; missing: string[]; published: boolean
+  passed: boolean | null; missing: string[]; published: boolean; grade: Grade | null
   components: Record<string, { obtained: number; maximum: number; comments: string | null } | null>
 }
 function ScoreRow({ id, comp, weight, value, canEdit, flash, onSaved }: { id: number; comp: string; weight: number; value: Result['components'][string]; canEdit: boolean; flash: FlashState; onSaved: () => void }) {
@@ -57,7 +58,7 @@ export function EvaluationPanel({ id, flash }: { id: number; flash: FlashState }
     <Card className="space-y-3 p-4 text-sm">
       <div className="flex flex-wrap items-center gap-3">
         <span>{data.complete ? <>Total: <strong>{data.weighted_percent}%</strong></> : <>Incomplete: {data.partial_percent}% earned so far. Missing: {data.missing.map(label).join(', ')}</>}</span>
-        {data.complete && <Pill value={data.passed ? 'completed' : 'rejected'} />}{data.published && <Pill value="reviewed" />}<span className="text-xs text-slate-500">pass mark {data.pass_percent}%</span>
+        {data.grade && <GradePill grade={data.grade} provisional={!data.published} />}{data.complete && <Pill value={data.passed ? 'completed' : 'rejected'} />}{data.published && <Pill value="reviewed" />}<span className="text-xs text-slate-500">pass mark {data.pass_percent}%</span>
       </div>
       <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="text-xs text-slate-500"><th>Component</th><th>Obtained</th><th>Maximum</th><th>Comments</th><th /></tr></thead>
         <tbody>{Object.entries(data.weights).map(([k, w]) => <ScoreRow key={`${id}-${k}-${data.components[k]?.obtained ?? 'x'}`} id={id} comp={k} weight={w} value={data.components[k]} canEdit={isExaminer && !data.published} flash={flash} onSaved={reload} />)}</tbody></table></div>

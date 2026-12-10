@@ -104,6 +104,7 @@ class TestData:
             if self.section_ids:
                 q("UPDATE registrations SET section_id = NULL WHERE section_id = ANY(:s)", s=self.section_ids)
                 q("DELETE FROM sections WHERE id = ANY(:s)", s=self.section_ids)
+            q("UPDATE sections SET supervisor_id = NULL WHERE supervisor_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM student_profiles WHERE user_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM supervisor_profiles WHERE user_id = ANY(:ids)", ids=list(ids))
             q("DELETE FROM users WHERE id = ANY(:ids)", ids=list(ids))

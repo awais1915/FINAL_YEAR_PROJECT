@@ -1,43 +1,58 @@
-"""External opportunity synchronisation under the STRICT internship policy (app.domain.internship_policy).
+"""External opportunity synchronisation under the internship policy (app.domain.internship_policy).
 
-Every record is evaluated before it is stored: not an internship, duration explicitly outside 6-8 weeks, or an
-international remote role that is not open to applicants from Pakistan -> counted and discarded. Everything that passes
-lands as `pending_review`; a missing/unclear duration is stored as `unverified` ("Duration Verification Required") and
-can never be approved until the Coordinator confirms it. Nothing is published automatically.
+Every fetched row gets exactly one outcome, recorded per record in SyncRun.stats["records"]:
+  eligible              new, kept as pending_review, duration verified 6-8 weeks and Pakistan eligibility confirmed
+  pending_verification  new, kept as pending_review with review flags ("Duration Verification Required",
+                        "eligibility unconfirmed", ...). Never visible to students until a Coordinator confirms the
+                        duration (services.visibility requires a verified 6-8 week duration).
+  rejected              confirmed non-internship, confirmed duration outside 6-8 weeks, or the source restricts the role
+                        to regions that exclude Pakistan
+  duplicate             already stored from this source and unchanged, already known from another source/manual entry,
+                        or returned twice by different queries in the same run
+  updated               already stored from this source and its source facts changed
+  failed                malformed row (missing id/title/company/safe URL) that cannot be processed
+The run summary always satisfies: fetched == eligible + pending_verification + rejected + duplicate + updated + failed.
+Nothing is published automatically and nothing previously fetched is ever deleted.
 
 Run from the Coordinator UI, from the optional in-process scheduler (SYNC_SCHEDULER_ENABLED=true) or from a scheduler:
-    python -m app.services.sync        (e.g. Windows Task Scheduler every 24 h)
+    python -m app.services.sync        (e.g. Windows Task Scheduler, at most hourly and not at minute :00)
 """
 import logging
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain import internship_policy as pol
 from app.integrations import jobicy, jooble, org_api
-from app.integrations.policy import KEEP_TYPES, due  # noqa: F401  (due is re-exported for the CLI)
+from app.integrations.policy import due  # noqa: F401  (due is re-exported for the CLI)
 from app.models import ExternalSource, Opportunity, Organisation, SyncRun
 
 log = logging.getLogger("sync")
 IMPLEMENTED_SOURCES = {"jobicy", "jooble", "org_api"}
+REMOVED_SOURCES = ("arbeitnow",)
 DEFAULT_SOURCES = [
-    ("jobicy", "Jobicy (remote jobs API)", "Public API, no key. Only internship-tagged listings are requested and kept; remote roles are kept only when the source says applicants from Pakistan are eligible. Review the terms, tick 'terms reviewed', then enable."),
-    ("jooble", "Jooble (job-search API)", "Needs a free API key (https://jooble.org/api/about) in JOOBLE_API_KEY. Searches internship keywords in Islamabad, Rawalpindi and other Pakistani cities; only 6-8 week internships are kept."),
-    ("org_api", "Configured Organisation API (.env)", "Configurable external organisation/opportunity API adapter (set ORG_API_BASE_URL and ORG_API_KEY in backend/.env). Syncs organisations and internships without creating duplicates."),
+    ("jobicy", "Jobicy (remote jobs API)", "Public API (GET https://jobicy.com/api/jobs), no key. Internship queries for geo=APAC and Anywhere. Fair use: at most one automated pass per hour; credit Jobicy and keep apply links on Jobicy. Review the terms, tick 'terms reviewed', then enable."),
+    ("jooble", "Jooble (job-search API)", "Needs a free API key (https://pk.jooble.org/api/about) in JOOBLE_API_KEY. Searches internship keywords in Islamabad, Rawalpindi and other Pakistani cities; only verified 6-8 week internships are kept."),
     ("remotive", "Remotive", "Connector NOT implemented. Terms require attribution, a 24-hour delay and forbid some redistribution. Keep disabled until reviewed."),
-    ("arbeitnow", "Arbeitnow", "Connector NOT implemented. General job board without reliable internship data. Keep disabled."),
 ]
 
 
 def ensure_sources(db: Session) -> list[ExternalSource]:
+    db.execute(delete(ExternalSource).where(ExternalSource.key.in_(REMOVED_SOURCES)))
     have = {s.key for s in db.scalars(select(ExternalSource))}
     for key, name, note in DEFAULT_SOURCES:
         if key not in have:
             db.add(ExternalSource(key=key, name=name, note=note, enabled=False, permitted=False))
+    # Keep org_api row available in DB for backwards compatibility with the top Partner Organisation API Adapter card,
+    # while the External Sources list returned to the UI only contains the configured DEFAULT_SOURCES (Jooble, Jobicy, Remotive).
+    if "org_api" not in have:
+        db.add(ExternalSource(key="org_api", name="Configured Organisation API (.env)",
+                              note="Configurable external organisation/opportunity API adapter.", enabled=False, permitted=False))
     db.flush()
-    return list(db.scalars(select(ExternalSource).order_by(ExternalSource.key)))
+    allowed_keys = [k for k, _, _ in DEFAULT_SOURCES]
+    return list(db.scalars(select(ExternalSource).where(ExternalSource.key.in_(allowed_keys)).order_by(ExternalSource.key)))
 
 
 def evaluate_record(n: jobicy.Normalised, source: str) -> pol.Verdict:
@@ -49,37 +64,79 @@ def evaluate_record(n: jobicy.Normalised, source: str) -> pol.Verdict:
 def build_fields(n: jobicy.Normalised, v: pol.Verdict, source: str) -> dict:
     """Opportunity columns: source facts + clearly separated policy results. Unknown values stay None (never invented)."""
     e = jobicy.enrich(n)
-    remote, dur, place = v.place.remote, v.duration, v.place
-    location = e["location"] if source == "jobicy" else ((f"{n.location} (Remote)" if remote and n.location else n.location) or None)
+    dur, place = v.duration, v.place
+    mode = pol.detect_work_mode(n.work_mode if n.work_mode != "unknown" else None, n.title, n.description, n.location, n.employment_types)
+    if source == "jobicy" and mode == "unknown":
+        mode = "remote"
+    location = e["location"] if source == "jobicy" else ((f"{n.location} (Remote)" if mode == "remote" and n.location and "remote" not in n.location.lower() else n.location) or None)
+    verified = dur.status == pol.VERIFIED and pol.duration_is_valid(dur.weeks)
     e.update({
-        "location": location, "work_mode": "remote" if remote else "unknown", "opportunity_type": "internship",
+        "location": location, "work_mode": mode, "opportunity_type": "internship",
         "stipend": n.salary,
-        "duration_weeks": dur.weeks if dur.status == pol.VERIFIED else None,
-        "duration_status": pol.VERIFIED if dur.status == pol.VERIFIED else pol.UNVERIFIED,
+        "duration_weeks": dur.weeks if verified else None,
+        "duration_status": pol.VERIFIED if verified else pol.UNVERIFIED,
         "duration_basis": dur.basis[:1000], "duration_source": dur.source,
         "eligibility_status": place.eligibility, "eligibility_note": place.note[:400],
-        "classification": {"inferred": True, "internship_check": "title/type says internship", "location_tier": place.tier,
-                           "skills_inferred": e["required_skills"], "source_location": n.location, "source_published": n.published},
+        "classification": {"inferred": True, "internship_check": v.detail, "review_flags": v.flags, "location_tier": place.tier,
+                           "skills_inferred": e["required_skills"], "source_location": n.location, "source_published": n.published,
+                           "employment_types": n.employment_types, "level": n.level,
+                           **({"attribution": jobicy.ATTRIBUTION} if source == "jobicy" else {})},
     })
     return e
 
 
-def _bump(stats: dict, key: str) -> None:
-    stats[key] = stats.get(key, 0) + 1
+OUTCOMES = ("eligible", "pending_verification", "rejected", "duplicate", "updated", "failed")
+MAX_RECORD_LOG = 1000  # per-run cap on the stored per-record decision list (counts are always complete)
 
 
-def _ingest(db: Session, key: str, n: jobicy.Normalised, run: SyncRun, stats: dict, now: datetime,
+class RunLog:
+    """Per-run accounting: one outcome per fetched row, with a reason."""
+
+    def __init__(self) -> None:
+        self.summary = {k: 0 for k in OUTCOMES}
+        self.reasons: dict[str, int] = {}
+        self.flags: dict[str, int] = {}
+        self.records: list[dict] = []
+        self.truncated = False
+
+    def add(self, outcome: str, reason: str, ext_id: str | None = None, title: str | None = None, detail: str | None = None,
+            count: int = 1) -> None:
+        self.summary[outcome] += count
+        key = f"{outcome}:{reason}"
+        self.reasons[key] = self.reasons.get(key, 0) + count
+        if ext_id is not None or title is not None:
+            if len(self.records) < MAX_RECORD_LOG:
+                self.records.append({"id": ext_id, "title": (title or "")[:120], "outcome": outcome, "reason": reason,
+                                     **({"detail": detail[:200]} if detail else {})})
+            else:
+                self.truncated = True
+
+    def flag(self, names: list[str]) -> None:
+        for f in names:
+            self.flags[f] = self.flags.get(f, 0) + 1
+
+    def as_stats(self, fetched: int, meta: dict | None) -> dict:
+        accounted = sum(self.summary.values())
+        # legacy flat counters kept for older UI builds / reports
+        legacy = {r.split(":", 1)[1]: c for r, c in self.reasons.items() if r.startswith("rejected:")}
+        if self.flags.get(pol.FLAG_DURATION):
+            legacy["needs_duration_verification"] = self.flags[pol.FLAG_DURATION]
+        return {**legacy, "summary": {"fetched": fetched, **self.summary, "unaccounted": fetched - accounted},
+                "skip_reasons": dict(sorted(self.reasons.items())), "review_flags": self.flags, "fetch": meta or {},
+                "records": self.records, "records_truncated": self.truncated}
+
+
+def _ingest(db: Session, key: str, n: jobicy.Normalised, run: SyncRun, rl: RunLog, now: datetime,
             org: Organisation | None = None) -> None:
     v = evaluate_record(n, key)
     if not v.accepted:
-        _bump(stats, v.reason or "rejected")
-        run.invalid += 1
+        rl.add("rejected", v.reason or "rejected", n.external_id, n.title, v.detail)
         return
     f = build_fields(n, v, key)
     existing = db.scalar(select(Opportunity).where(Opportunity.source_name == key, Opportunity.external_source_id == f["external_source_id"]))
     if existing is not None:
         changed = False
-        for col in ("title", "description", "application_url", "stipend"):
+        for col in ("title", "description", "application_url", "stipend", "eligibility_status", "eligibility_note"):
             if f.get(col) is not None and getattr(existing, col) != f[col]:
                 setattr(existing, col, f[col]); changed = True
         if existing.duration_source != "coordinator":  # a Coordinator-confirmed duration is never overwritten
@@ -87,8 +144,10 @@ def _ingest(db: Session, key: str, n: jobicy.Normalised, run: SyncRun, stats: di
                 if getattr(existing, col) != f[col]:
                     setattr(existing, col, f[col]); changed = True
         existing.last_verified_at = now
-        run.updated += int(changed)
-        run.duplicates += int(not changed)
+        if changed:
+            rl.add("updated", "source_facts_changed", n.external_id, n.title)
+        else:
+            rl.add("duplicate", "already_stored_unchanged", n.external_id, n.title)
         return
     okey, nt = jobicy.dup_key(n.company, n.title)
     try:
@@ -101,16 +160,19 @@ def _ingest(db: Session, key: str, n: jobicy.Normalised, run: SyncRun, stats: di
                     db.add(o)
                     db.flush()
             if db.scalar(select(Opportunity.id).where(Opportunity.organisation_id == o.id, Opportunity.normalized_title == nt, Opportunity.status != "archived")):
-                run.duplicates += 1  # same vacancy already known (other source / manual): flagged, not merged
+                rl.add("duplicate", "same_vacancy_from_other_source_or_manual", n.external_id, n.title)  # flagged, not merged
                 return
             db.add(Opportunity(organisation_id=o.id, normalized_title=nt, application_method="external", status="pending_review",
                                source_name=key, last_verified_at=now, **f))
             db.flush()
-        run.created += 1
-        if f["duration_status"] != pol.VERIFIED:
-            _bump(stats, "needs_duration_verification")
     except IntegrityError:
-        run.duplicates += 1
+        rl.add("duplicate", "concurrent_insert", n.external_id, n.title)
+        return
+    if v.flags:
+        rl.flag(v.flags)
+        rl.add("pending_verification", "+".join(v.flags), n.external_id, n.title, v.detail)
+    else:
+        rl.add("eligible", "verified_duration_and_eligibility", n.external_id, n.title)
 
 
 def run_sync(db: Session, key: str, fetcher=None, now: datetime | None = None) -> SyncRun:
@@ -120,7 +182,9 @@ def run_sync(db: Session, key: str, fetcher=None, now: datetime | None = None) -
     run = SyncRun(source_key=key)
     db.add(run)
     db.flush()
-    stats: dict = {}
+    rl = RunLog()
+    meta: dict = {}
+    fetched = 0
     try:
         if src is None or not (src.enabled and src.permitted):
             raise jobicy.SourceError("Source is disabled or its terms have not been marked as reviewed.")
@@ -132,7 +196,10 @@ def run_sync(db: Session, key: str, fetcher=None, now: datetime | None = None) -
             raise jobicy.SourceError("Another synchronisation of this source is already running.")
         if key == "org_api":
             orgs, invalid = org_api.fetch_all() if fetcher is None else org_api.parse_org_payload(fetcher())[:2]
-            run.fetched, run.invalid = sum(len(o.opportunities) for o in orgs) + len(orgs) + invalid, invalid
+            fetched = sum(len(o.opportunities) for o in orgs) + invalid
+            meta = {"organisations": len(orgs)}
+            if invalid:
+                rl.add("failed", "invalid_organisation_or_opportunity_record", count=invalid)
             for o in orgs:
                 existing_org = db.scalar(select(Organisation).where(Organisation.normalized_name == o.normalized_name))
                 if existing_org is None:
@@ -142,39 +209,60 @@ def run_sync(db: Session, key: str, fetcher=None, now: datetime | None = None) -
                         city=o.city, country=o.country, source_type="external", verification_status="unverified")
                     db.add(existing_org)
                     db.flush()
-                    run.created += 1
+                    meta["organisations_created"] = meta.get("organisations_created", 0) + 1
                 else:
-                    changed = False
+                    meta["organisations_existing"] = meta.get("organisations_existing", 0) + 1
                     for attr in ("website_url", "careers_url", "description", "industry", "city", "country"):
                         val = getattr(o, attr)
                         if val and not getattr(existing_org, attr):
                             setattr(existing_org, attr, val)
-                            changed = True
-                    run.updated += int(changed)
-                    run.duplicates += int(not changed)
                 for n in o.opportunities:
-                    _ingest(db, key, n, run, stats, now, org=existing_org)
+                    _ingest(db, key, n, run, rl, now, org=existing_org)
         else:
             if key == "jooble":
-                records, invalid = jooble.fetch_candidates() if fetcher is None else jooble.parse_payload(fetcher())[:2]
+                if fetcher is None:
+                    records, skipped, meta = jooble.fetch_candidates_detailed()
+                else:
+                    records, skipped, _total = jooble.parse_payload_detailed(fetcher())
             else:
-                records, invalid = jobicy.parse_payload((fetcher or jobicy.fetch_internships)())
-            run.fetched, run.invalid = len(records) + invalid, invalid
+                payload = (fetcher or jobicy.fetch_internships)()
+                meta = dict(payload.get("meta") or {}) if isinstance(payload, dict) else {}
+                records, skipped = jobicy.parse_payload_detailed(payload)
+            cross = int(meta.get("cross_query_duplicates") or 0)
+            fetched = len(records) + len(skipped) + cross
+            if cross:
+                rl.add("duplicate", "returned_by_more_than_one_query", count=cross)
+            for sk in skipped:
+                rl.add("failed", sk["reason"], sk.get("id") or "-", sk.get("title"))
             for n in records:
-                _ingest(db, key, n, run, stats, now)
+                _ingest(db, key, n, run, rl, now)
         run.ok = True
         src.last_run_at = now
-        log.info("sync %s ok: fetched=%d created=%d updated=%d duplicates=%d filtered=%s", key, run.fetched, run.created,
-                 run.updated, run.duplicates, stats)
     except jobicy.SourceError as ex:
         run.ok, run.error = False, str(ex)[:300]
-        log.warning("sync %s failed: %s", key, run.error)
+        log.warning("sync[%s] failed: %s", key, run.error)
     except Exception:  # unexpected: record, keep going
         log.exception("sync failed for %s", key)
         db.rollback()
         run = SyncRun(source_key=key, ok=False, error="Unexpected error; see server log.")
         db.add(run)
-    run.stats = stats or None
+        rl, fetched = RunLog(), 0
+    sm = rl.summary
+    run.fetched = fetched
+    run.created = sm["eligible"] + sm["pending_verification"]
+    run.updated = sm["updated"]
+    run.duplicates = sm["duplicate"]
+    if key == "org_api" and run.ok:  # organisation records are counted too (they have no opportunity rows of their own)
+        run.created += int((meta or {}).get("organisations_created", 0))
+        run.duplicates += int((meta or {}).get("organisations_existing", 0))
+    run.invalid = sm["rejected"] + sm["failed"]  # legacy "skipped" column
+    run.stats = rl.as_stats(fetched, meta) if run.ok or fetched else None
+    if run.ok:
+        log.info("sync[%s] ok: fetched=%d eligible=%d pending_verification=%d rejected=%d duplicate=%d updated=%d failed=%d reasons=%s",
+                 key, fetched, sm["eligible"], sm["pending_verification"], sm["rejected"], sm["duplicate"], sm["updated"], sm["failed"],
+                 run.stats["skip_reasons"])
+        if run.stats["summary"]["unaccounted"]:
+            log.error("sync[%s]: %d fetched rows have no recorded outcome", key, run.stats["summary"]["unaccounted"])
     db.commit()
     return run
 
@@ -194,7 +282,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     with SessionLocal() as db:
         for r in run_due(db):
-            print(r.source_key, "ok" if r.ok else f"failed: {r.error}", f"fetched={r.fetched} new={r.created} updated={r.updated}", r.stats or "")
+            sm = (r.stats or {}).get("summary", {})
+            print(r.source_key, "ok" if r.ok else f"failed: {r.error}",
+                  " ".join(f"{k}={sm.get(k, 0)}" for k in ("fetched", *OUTCOMES)), (r.stats or {}).get("skip_reasons", ""))
 
 
 if __name__ == "__main__":

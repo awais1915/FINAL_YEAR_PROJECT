@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-from app.ai.chatbot.providers.base import ProviderError, ProviderInfo
+from app.ai.chatbot.providers.base import Health, ProviderError, ProviderInfo
 
 
 class OpenAICompatibleProvider:
@@ -55,3 +55,37 @@ class OpenAICompatibleProvider:
         if not text:
             raise ProviderError("empty", "The AI provider returned an empty answer.")
         return text
+
+    def models_url(self) -> str:
+        """The OpenAI-compatible model list next to the chat-completions endpoint."""
+        u = self.url.rstrip("/")
+        return u[: -len("/chat/completions")] + "/models" if u.endswith("/chat/completions") else u + "/models"
+
+    def check(self, timeout: float = 4.0) -> Health:
+        """GET {base}/models with the configured key; no prompt is sent and no quota is used for generation."""
+        headers = {"Accept": "application/json"}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        t0 = time.monotonic()
+        try:
+            with self.opener(urllib.request.Request(self.models_url(), headers=headers, method="GET"), timeout=timeout) as r:
+                body = json.loads(r.read(2_000_000).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return Health("error", "The AI provider rejected the API key.")
+            if e.code == 404:
+                return Health("unverified", "The provider is reachable but does not list its models, so the model could not be verified.")
+            if e.code == 429:
+                return Health("unavailable", "The AI provider is rate-limiting requests.")
+            return Health("unavailable" if e.code >= 500 else "error", f"The AI provider answered with HTTP {e.code}.")
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+            return Health("unavailable", "The AI provider cannot be reached.")
+        except ValueError:
+            return Health("error", "The AI provider returned an unreadable response.")
+        ms = int((time.monotonic() - t0) * 1000)
+        ids = [str(m.get("id") or "") for m in (body.get("data") or []) if isinstance(m, dict)] if isinstance(body, dict) else []
+        if ids and not any(i == self.model or i.endswith("/" + self.model) for i in ids):
+            return Health("model_missing", f"The provider does not offer the model '{self.model}'.", latency_ms=ms)
+        if not ids:
+            return Health("unverified", "The provider is reachable but did not list its models.", latency_ms=ms)
+        return Health("connected", "Hosted model is available.", model=self.model, latency_ms=ms)

@@ -12,3 +12,18 @@ __pycache__/
 .pytest_cache/
 *.pyc
 dist/
+infra/livekit/bin/
+*.db
+*.sqlite
+/models/
+Claude outputs/
+InternSync-Figma-Import/
+.DS_Store
+Thumbs.db
+# document/: keep only the final versions (older drafts stay local)
+document/*
+!document/InternSync_FYP_Chapters_1-2_Final_Corrected_Test_Cases.docx
+!document/InternSync_FYP_Chapters_1-2_Final_Corrected_Test_Cases.pdf
+!document/InternSync_Final_Presentation.pptx
+!document/InternSync_Complete_Alpha_Testing_Report.pdf
+!document/InternSync_Alpha_Test_Inventory.xlsx

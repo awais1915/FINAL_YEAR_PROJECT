@@ -8,7 +8,7 @@ import { QualityIcon } from '@/meeting/Tiles'
 
 export function PanelShell({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <aside className="flex h-full w-full flex-col rounded-2xl border border-white/10 bg-[#111827] text-slate-100 sm:w-80" aria-label={title}>
+    <aside className="flex h-full w-full flex-col rounded-2xl border border-white/10 bg-[#111827] text-slate-100 shadow-2xl md:w-80 lg:w-96" aria-label={title}>
       <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
         <h2 className="text-sm font-semibold">{title}</h2>
         <button onClick={onClose} aria-label={`Close ${title}`} className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10"><X size={16} /></button>
@@ -117,6 +117,7 @@ export function ParticipantsPanel({ meetingId, isHost, live, rows, onClose, onCh
                   <span className={`h-2 w-2 shrink-0 rounded-full ${p ? 'bg-emerald-400' : 'bg-slate-500'}`} title={p ? 'In the meeting' : 'Not connected right now'} />
                   <span className="truncate">{r.name}</span>
                   {r.role === 'host' && <span className="rounded bg-blue-600/30 px-1.5 text-[10px] text-blue-200">Host</span>}
+                  {r.role === 'observer' && <span className="rounded bg-violet-600/30 px-1.5 text-[10px] text-violet-200">Coordinator</span>}
                   {r.hand_raised && <Hand size={14} className="shrink-0 text-amber-300" aria-label="Hand raised" />}
                 </span>
                 <span className="flex shrink-0 items-center gap-2">

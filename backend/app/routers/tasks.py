@@ -12,6 +12,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from app.validation import TRIMMED
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -193,8 +194,12 @@ def create_task(
 ):
     if category not in VALID_CATEGORIES:
         raise HTTPException(422, "Invalid submission category.")
+    if not title.strip() or len(title.strip()) < 3:
+        raise HTTPException(422, "Title must have at least 3 characters.")
     types_list = _parse_allowed_types(allowed_types)
     due_utc = _utc(due_at)
+    if due_utc <= datetime.now(timezone.utc):
+        raise HTTPException(422, "Due date must be in the future.")
 
     targets = _task_target_students(db, user.id, section_id)
     if section_id is not None and not targets:
@@ -312,6 +317,7 @@ def get_task_monitoring(task_id: int, user: User = Depends(staff), db: Session =
 
 
 class TaskPatchIn(BaseModel):
+    model_config = TRIMMED
     title: str | None = Field(None, min_length=3, max_length=200)
     description: str | None = Field(None, max_length=5000)
     due_at: datetime | None = None
@@ -375,6 +381,7 @@ def reopen_for_student(task_id: int, data: ReopenStudentIn, user: User = Depends
 
 
 class TaskReviewIn(BaseModel):
+    model_config = TRIMMED
     decision: str = Field(pattern="^(reviewed|needs_revision)$")
     feedback: str | None = Field(None, max_length=3000)
 

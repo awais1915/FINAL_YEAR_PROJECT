@@ -24,6 +24,12 @@ export function SelfFound() {
       return
     }
     const fd = new FormData(form)
+    const sd = String(fd.get('start_date') || ''), ed = String(fd.get('end_date') || '')
+    if (sd && ed) {
+      const days = Math.round((Date.parse(ed) - Date.parse(sd)) / 86400000) + 1
+      if (days < 1) { setStatus('error'); setErrMsg('End date cannot be before the start date.'); return }
+      if (days < 42 || days > 56) { setStatus('error'); setErrMsg(`The internship must last 6 to 8 weeks; these dates cover ${Math.floor(days / 7)} week(s) and ${days % 7} day(s).`); return }
+    }
     fd.set('letter', letter)
     for (const k of ['start_date', 'end_date']) if (!fd.get(k)) fd.delete(k)
     setStatus('uploading')
@@ -32,7 +38,7 @@ export function SelfFound() {
     try {
       await uploadWithProgress('/api/student/self-found', fd, (pct) => setProgress(pct))
       setStatus('success')
-      flash.ok('Submitted. Go to Applications & Offers to accept the offer; the Coordinator will then verify it.')
+      flash.ok('Submitted. Go to Applications & Offers to accept the offer; your assigned supervisor will then verify it.')
       form.reset()
       setLetter(null)
     } catch (er) {
@@ -80,7 +86,7 @@ export function SelfFound() {
               onRetry={() => void doSubmit()}
             />
           </div>
-          <p className="text-xs text-slate-500 sm:col-span-2">Uploading a letter does not make you placed. You must accept the offer, and the Coordinator must verify it.</p>
+          <p className="text-xs text-slate-500 sm:col-span-2">Uploading a letter does not make you placed. You must accept the offer, and your assigned supervisor must verify it.</p>
           <div className="sm:col-span-2">
             <Button type="submit" disabled={status === 'uploading' || !letter}>
               {status === 'uploading' ? 'Uploading…' : 'Submit for verification'}

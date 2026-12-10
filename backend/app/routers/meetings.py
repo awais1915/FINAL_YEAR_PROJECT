@@ -4,14 +4,18 @@ join (server-side), issues short-lived room tokens, persists chat/participants/m
 Rules enforced here (never in the browser):
   * Only a Faculty Supervisor creates/hosts meetings, and only for students assigned to them.
   * A student can join only if invited by their assigned supervisor. Guessing a meeting id returns 404.
-  * The Coordinator has no direct student-meeting module: every route below answers 403 for the Coordinator.
+  * The Coordinator can see every meeting of every section and may OPTIONALLY join any live one (never invited
+    automatically, never required). The Coordinator cannot create, start, end, moderate or change meetings, and is
+    added as an `observer` participant only when they choose to join.
 """
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from app.validation import TRIMMED
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -22,7 +26,10 @@ from app.db import get_db
 from app.deps import get_current_user, require_roles
 from app.domain import meeting_room as room
 from app.integrations import livekit as lk
-from app.models import (Meeting, MeetingActionItem, MeetingMessage, MeetingParticipant, Registration, Role, User)
+from app.domain.attendance import PKT as PKT_TZ, REASON_LABEL, Stay, pkt, stays_text, summarise
+from app.exports import filename as export_filename, workbook_response
+from app.models import (Meeting, MeetingActionItem, MeetingAttendanceSession, MeetingMessage, MeetingParticipant, Registration, Role, Section,
+                        StudentProfile, User)
 
 log = logging.getLogger("meetings")
 router = APIRouter(prefix="/api", tags=["meetings"])
@@ -41,9 +48,16 @@ def _now() -> datetime:
 
 
 def _load(db: Session, user: User, mid: int, host_only: bool = False) -> tuple[Meeting, MeetingParticipant | None, bool]:
-    """(meeting, my participant row, am_host). 404 for anyone who is not part of the meeting; 403 for the Coordinator."""
+    """(meeting, my participant row, am_host). 404 for anyone who is not part of the meeting.
+    The Coordinator can open any meeting (department-wide oversight) but is never its host."""
     if user.role is Role.coordinator:
-        raise HTTPException(403, "Coordinators do not take part in student meetings.")
+        m = db.get(Meeting, mid)
+        if m is None:
+            raise HTTPException(404, "Meeting not found")
+        if host_only:
+            raise HTTPException(403, "Only the host can do this.")
+        p = db.scalar(select(MeetingParticipant).where(MeetingParticipant.meeting_id == mid, MeetingParticipant.user_id == user.id))
+        return m, p, False
     m = db.get(Meeting, mid)
     p = db.scalar(select(MeetingParticipant).where(MeetingParticipant.meeting_id == mid, MeetingParticipant.user_id == user.id)) if m else None
     host = m is not None and user.role is Role.supervisor and m.organizer_id == user.id
@@ -52,6 +66,21 @@ def _load(db: Session, user: User, mid: int, host_only: bool = False) -> tuple[M
     if host_only and not host:
         raise HTTPException(403, "Only the host can do this.")
     return m, p, host
+
+
+def _open_stay(db: Session, m: Meeting, user_id: int) -> None:
+    """Record a new continuous stay. A stay still open from before (browser closed without 'leave') is closed now."""
+    now = _now()
+    _close_stays(db, m, user_id, "dropped", now)
+    db.add(MeetingAttendanceSession(meeting_id=m.id, user_id=user_id, joined_at=now))
+
+
+def _close_stays(db: Session, m: Meeting, user_id: int | None, reason: str, at: datetime | None = None) -> None:
+    stmt = select(MeetingAttendanceSession).where(MeetingAttendanceSession.meeting_id == m.id, MeetingAttendanceSession.left_at.is_(None))
+    if user_id is not None:
+        stmt = stmt.where(MeetingAttendanceSession.user_id == user_id)
+    for s in db.scalars(stmt):
+        s.left_at, s.end_reason = at or _now(), reason
 
 
 def _system_message(db: Session, m: Meeting, text: str) -> None:
@@ -72,6 +101,8 @@ def _out(m: Meeting, db: Session, user: User, p: MeetingParticipant | None, host
          "legacy_link": m.link, "recording": {"available": False, "note": "Recording is not implemented in this release."}}
     if m.started_at and m.ended_at:
         d["duration_seconds"] = int((m.ended_at - m.started_at).total_seconds())
+    if user.role is Role.coordinator:
+        d.update(_oversight(db, m))
     if detail:
         h = db.get(User, m.organizer_id)
         d["host"] = {"id": h.id, "name": h.full_name} if h else None
@@ -82,17 +113,51 @@ def _out(m: Meeting, db: Session, user: User, p: MeetingParticipant | None, host
     return d
 
 
+def _oversight(db: Session, m: Meeting) -> dict:
+    """Extra facts the Coordinator needs to decide whether to join: supervisor, section(s), invited/in-room counts."""
+    h = db.get(User, m.organizer_id)
+    student_ids = list(db.scalars(select(MeetingParticipant.user_id).where(MeetingParticipant.meeting_id == m.id,
+                                                                          MeetingParticipant.role == "participant")))
+    sec_ids = {m.section_id} if m.section_id else set(db.scalars(
+        select(Registration.section_id).where(Registration.student_id.in_(student_ids or [-1]), Registration.section_id.is_not(None))))
+    names = sorted(n for n in db.scalars(select(Section.name).where(Section.id.in_(sec_ids or {-1}))) if n)
+    in_room = db.scalar(select(func.count()).select_from(MeetingParticipant).where(
+        MeetingParticipant.meeting_id == m.id, MeetingParticipant.last_joined_at.is_not(None), MeetingParticipant.left_at.is_(None))) or 0
+    return {"supervisor": {"id": h.id, "name": h.full_name} if h else None, "sections": names, "section_ids": sorted(sec_ids),
+            "invited_count": len(student_ids), "in_room_count": in_room}
+
+
 # ----------------------------------------------------------------------------- status of the media server (no secrets)
+_PING_CACHE: dict[str, tuple[float, bool]] = {}
+_PING_TTL = 10.0                           # seconds; the lobby polls this, the media server must not be hammered
+
+
+def _server_reachable() -> bool:
+    url = settings.livekit_http_url or lk.http_base_from_ws(settings.livekit_url)
+    hit = _PING_CACHE.get(url)
+    now = time.monotonic()
+    if hit and now - hit[0] < _PING_TTL:
+        return hit[1]
+    ok = lk.ping(url)
+    _PING_CACHE[url] = (now, ok)
+    return ok
+
+
 @router.get("/meetings/server-status")
 def server_status(user: User = Depends(get_current_user)):
-    if user.role is Role.coordinator:
-        raise HTTPException(403, "Coordinators do not take part in student meetings.")
-    return {"configured": settings.livekit_configured, "url": settings.livekit_url if settings.livekit_configured else None,
-            "message": None if settings.livekit_configured else "The meeting server is not configured yet. See docs/MEETINGS.md."}
+    """Configured = keys and URL are set. Reachable = the media server process answers right now (checked from the backend)."""
+    if not settings.livekit_configured:
+        return {"configured": False, "reachable": False, "url": None,
+                "message": "The meeting server is not configured yet. See docs/MEETINGS.md."}
+    reachable = _server_reachable()
+    return {"configured": True, "reachable": reachable, "url": settings.livekit_url,
+            "message": None if reachable else ("The meeting server is not running. Start it on the server computer "
+                                               "(infra\\start-meeting-server.cmd, see docs/MEETINGS.md) and then click Check again.")}
 
 
 # ----------------------------------------------------------------------------- create / list / read
 class MeetingIn(BaseModel):
+    model_config = TRIMMED
     title: str = Field(min_length=3, max_length=200)
     kind: str = Field("followup", pattern="^(introductory|followup|visit)$")
     agenda: str | None = Field(None, max_length=3000)
@@ -119,6 +184,8 @@ def create_meeting(data: MeetingIn, user: User = Depends(supervisor_only), db: S
         raise HTTPException(403, "You can only schedule meetings with your assigned students.")
     if len(wanted) > room.MAX_PARTICIPANTS:
         raise HTTPException(422, f"At most {room.MAX_PARTICIPANTS} participants per meeting.")
+    if _utc(data.scheduled_at) < _now() - timedelta(minutes=5):
+        raise HTTPException(422, "The meeting date and time must be in the future.")
     m = Meeting(organizer_id=user.id, student_id=next(iter(wanted)) if len(wanted) == 1 else None, section_id=data.section_id, title=data.title,
                 kind=data.kind, agenda=data.agenda, scheduled_at=_utc(data.scheduled_at), duration_min=data.duration_min, provider="internsync",
                 waiting_room=data.waiting_room, allow_screen_share=data.allow_screen_share, allow_chat=data.allow_chat, status="scheduled")
@@ -135,13 +202,29 @@ def create_meeting(data: MeetingIn, user: User = Depends(supervisor_only), db: S
 
 
 @router.get("/meetings")
-def list_meetings(when: str = Query("all", pattern="^(all|upcoming|past)$"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_meetings(when: str = Query("all", pattern="^(all|upcoming|past|live)$"), section_id: int | None = None,
+                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    now = _now()
     if user.role is Role.coordinator:
-        raise HTTPException(403, "Coordinators do not take part in student meetings.")
+        # every supervisor's meetings across all sections; the Coordinator's own row (if they joined) gives my_status
+        stmt = (select(Meeting, MeetingParticipant).outerjoin(MeetingParticipant, (MeetingParticipant.meeting_id == Meeting.id)
+                                                              & (MeetingParticipant.user_id == user.id))
+                .order_by((Meeting.status == "live").desc(), Meeting.scheduled_at.desc()))
+        if when == "live":
+            stmt = stmt.where(Meeting.status == "live")
+        elif when == "upcoming":
+            stmt = stmt.where(Meeting.status.in_(["scheduled", "live"]), Meeting.scheduled_at >= now - timedelta(hours=6))
+        elif when == "past":
+            stmt = stmt.where(Meeting.status.in_(["ended", "completed", "cancelled"]))
+        items = [_out(m, db, user, p, False) for m, p in db.execute(stmt.limit(300)).all()]
+        if section_id is not None:
+            items = [i for i in items if section_id in i["section_ids"]]
+        return {"items": items}
     stmt = (select(Meeting, MeetingParticipant).join(MeetingParticipant, MeetingParticipant.meeting_id == Meeting.id)
             .where(MeetingParticipant.user_id == user.id).order_by(Meeting.scheduled_at.desc()))
-    now = _now()
-    if when == "upcoming":
+    if when == "live":
+        stmt = stmt.where(Meeting.status == "live")
+    elif when == "upcoming":
         stmt = stmt.where(Meeting.status.in_(["scheduled", "live"]), Meeting.scheduled_at >= now - timedelta(hours=6))
     elif when == "past":
         stmt = stmt.where(Meeting.status.in_(["ended", "completed", "cancelled"]))
@@ -170,6 +253,8 @@ def reschedule(mid: int, data: MeetingPatch, user: User = Depends(supervisor_onl
     for f in ("title", "agenda", "duration_min"):
         if getattr(data, f) is not None:
             setattr(m, f, getattr(data, f))
+    if changed_time and _utc(data.scheduled_at) < _now() - timedelta(minutes=5):
+        raise HTTPException(422, "The meeting date and time must be in the future.")
     if data.scheduled_at is not None:
         m.scheduled_at = _utc(data.scheduled_at)
     ids = db.scalars(select(MeetingParticipant.user_id).where(MeetingParticipant.meeting_id == m.id, MeetingParticipant.role == "participant")).all()
@@ -241,6 +326,8 @@ def start(mid: int, user: User = Depends(supervisor_only), db: Session = Depends
 def join(mid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Idempotent. Returns a room token ONLY when the server-side policy allows it; a waiting student polls this endpoint."""
     m, p, host = _load(db, user, mid)
+    if user.role is Role.coordinator:
+        return _coordinator_join(db, user, m, p)
     decision = room.decide_join(
         is_host=host, is_invited=p is not None, participant_status=p.status if p else None, meeting_status=m.status, locked=m.locked,
         waiting_room=m.waiting_room, still_assigned=True if host else supervises(db, m.organizer_id, user.id))
@@ -263,6 +350,7 @@ def join(mid: int, user: User = Depends(get_current_user), db: Session = Depends
     p.status = "admitted" if p.status in ("invited", "waiting", "admitted") else p.status
     p.first_joined_at = p.first_joined_at or _now()
     p.last_joined_at, p.left_at, p.attended = _now(), None, True
+    _open_stay(db, m, user.id)
     _system_message(db, m, f"{user.full_name} {'rejoined' if rejoin else 'joined'} the meeting.")
     audit(db, user, "meeting.join", "meeting", m.id)
     db.commit()
@@ -275,12 +363,40 @@ def join(mid: int, user: User = Depends(get_current_user), db: Session = Depends
             "token_expires_in": min(settings.meeting_token_ttl_seconds, 6 * 3600)}
 
 
+def _coordinator_join(db: Session, user: User, m: Meeting, p: MeetingParticipant | None) -> dict:
+    """Optional Coordinator join: allowed for any live meeting; recorded as an `observer` row and announced in the chat."""
+    decision = room.decide_coordinator_join(meeting_status=m.status, participant_status=p.status if p else None)
+    if decision.outcome != "allow":
+        raise HTTPException(403 if decision.reason == "removed" else 409, {"code": decision.reason, "message": decision.message})
+    if not settings.livekit_configured:
+        raise HTTPException(503, {"code": "server_not_configured", "message": "The meeting server is not configured yet. Contact the administrator."})
+    if p is None:
+        p = MeetingParticipant(meeting_id=m.id, user_id=user.id, role="observer", status="admitted")
+        db.add(p)
+    rejoin = p.first_joined_at is not None
+    p.status = "admitted"
+    p.first_joined_at = p.first_joined_at or _now()
+    p.last_joined_at, p.left_at, p.attended = _now(), None, True
+    _open_stay(db, m, user.id)
+    _system_message(db, m, f"{user.full_name} (Internship Coordinator) {'rejoined' if rejoin else 'joined'} the meeting.")
+    audit(db, user, "meeting.coordinator_join", "meeting", m.id)
+    db.commit()
+    perms = room.livekit_permissions(is_host=False, allow_screen_share=m.allow_screen_share)
+    token = lk.participant_token(api_key=settings.livekit_api_key, api_secret=settings.livekit_api_secret, identity=f"u{user.id}", name=user.full_name,
+                                 room=m.room_name, permissions=perms, ttl_seconds=settings.meeting_token_ttl_seconds,
+                                 metadata='{"host":false,"role":"coordinator"}')
+    return {"status": "allowed", "token": token, "url": settings.livekit_url, "room": m.room_name, "identity": f"u{user.id}",
+            "is_host": False, "role": "coordinator", "permissions": {"screen_share": "screen_share" in perms["can_publish_sources"], "chat": m.allow_chat},
+            "token_expires_in": min(settings.meeting_token_ttl_seconds, 6 * 3600)}
+
+
 @router.post("/meetings/{mid}/leave")
 def leave(mid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Leaving never ends the meeting for others."""
     m, p, _host = _load(db, user, mid)
     if p is not None and p.left_at is None and p.last_joined_at is not None:
         p.left_at, p.hand_raised = _now(), False
+        _close_stays(db, m, user.id, "left", p.left_at)
         _system_message(db, m, f"{user.full_name} left the meeting.")
         db.commit()
     return {"ok": True}
@@ -305,6 +421,7 @@ def end(mid: int, data: EndIn | None = None, user: User = Depends(supervisor_onl
     for q in db.scalars(select(MeetingParticipant).where(MeetingParticipant.meeting_id == m.id, MeetingParticipant.left_at.is_(None),
                                                          MeetingParticipant.last_joined_at.is_not(None))):
         q.left_at = m.ended_at
+    _close_stays(db, m, None, "ended", m.ended_at)
     if data:
         if data.minutes:
             m.minutes = data.minutes
@@ -329,7 +446,8 @@ def participants(mid: int, user: User = Depends(get_current_user), db: Session =
     m, p, host = _load(db, user, mid)
     rows = db.execute(select(MeetingParticipant, User).join(User, User.id == MeetingParticipant.user_id)
                       .where(MeetingParticipant.meeting_id == m.id).order_by(MeetingParticipant.role.desc(), User.full_name)).all()
-    if not host and (p is None or p.status != "admitted"):
+    oversight = user.role is Role.coordinator   # monitoring: the Coordinator may see who is in the room without joining
+    if not host and not oversight and (p is None or p.status != "admitted"):
         raise HTTPException(403, "Join the meeting to see participants.")
     items = []
     for q, u in rows:
@@ -341,7 +459,8 @@ def participants(mid: int, user: User = Depends(get_current_user), db: Session =
 
 
 def _target(db: Session, m: Meeting, uid: int) -> MeetingParticipant:
-    q = db.scalar(select(MeetingParticipant).where(MeetingParticipant.meeting_id == m.id, MeetingParticipant.user_id == uid, MeetingParticipant.role == "participant"))
+    q = db.scalar(select(MeetingParticipant).where(MeetingParticipant.meeting_id == m.id, MeetingParticipant.user_id == uid,
+                                                   MeetingParticipant.role.in_(["participant", "observer"])))
     if q is None:
         raise HTTPException(404, "Participant not found")
     return q
@@ -367,6 +486,9 @@ def moderate(mid: int, uid: int, action: str, user: User = Depends(supervisor_on
         q.status = "denied"
     elif action == "remove":
         q.status, q.hand_raised = "removed", False
+        if q.last_joined_at is not None and q.left_at is None:
+            q.left_at = _now()
+        _close_stays(db, m, uid, "removed", q.left_at)
         _system_message(db, m, f"{name} was removed by the host.")
     audit(db, user, f"meeting.{action}", "meeting", m.id, {"participant": uid})
     db.commit()
@@ -391,7 +513,7 @@ class HandIn(BaseModel):
 @router.post("/meetings/{mid}/hand")
 def hand(mid: int, data: HandIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     m, p, host = _load(db, user, mid)
-    if host or p is None or p.status != "admitted" or m.status != "live":
+    if host or p is None or p.role == "observer" or p.status != "admitted" or m.status != "live":
         raise HTTPException(409, "You can raise your hand only while you are in a live meeting.")
     p.hand_raised = data.raised
     db.commit()
@@ -400,6 +522,7 @@ def hand(mid: int, data: HandIn, user: User = Depends(get_current_user), db: Ses
 
 # ----------------------------------------------------------------------------- chat (persisted, meeting-scoped)
 class MessageIn(BaseModel):
+    model_config = TRIMMED
     body: str
 
 
@@ -435,6 +558,7 @@ def messages(mid: int, after_id: int = Query(0, ge=0), user: User = Depends(get_
 
 # ----------------------------------------------------------------------------- minutes, action items, calendar
 class NotesIn(BaseModel):
+    model_config = TRIMMED
     minutes: str | None = Field(None, max_length=8000)
     action_items: list[str] = Field(default_factory=list, max_length=20)
 
@@ -456,6 +580,8 @@ def notes(mid: int, data: NotesIn, user: User = Depends(supervisor_only), db: Se
 
 @router.post("/meetings/{mid}/actions/{aid}/toggle")
 def toggle_action(mid: int, aid: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role is Role.coordinator:
+        raise HTTPException(403, "Action items are managed by the supervisor and students.")
     m, _p, _host = _load(db, user, mid)
     a = db.get(MeetingActionItem, aid)
     if a is None or a.meeting_id != m.id:
@@ -477,3 +603,75 @@ def ics(mid: int, user: User = Depends(get_current_user), db: Session = Depends(
                         "END:VEVENT", "END:VCALENDAR", ""])
     return Response(body, media_type="text/calendar", headers={"Content-Disposition": f'attachment; filename="meeting-{m.id}.ics"'})
 
+
+
+# ----------------------------------------------------------------------------- attendance sheet
+@router.get("/meetings/{mid}/attendance")
+def attendance(mid: int, format: str = Query("xlsx", pattern="^(xlsx|json)$"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Attendance of an ended meeting: who was present, when they joined, left and rejoined, with contact details.
+    Only the supervisor who hosted the meeting and the Internship Coordinator may download it."""
+    m = db.get(Meeting, mid)
+    if m is None or not (user.role is Role.coordinator or (user.role is Role.supervisor and m.organizer_id == user.id)):
+        raise HTTPException(404, "Meeting not found")
+    if m.status not in ("ended", "completed"):
+        raise HTTPException(409, "Attendance can be downloaded after the meeting has ended.")
+    people = db.execute(select(MeetingParticipant, User, StudentProfile).join(User, User.id == MeetingParticipant.user_id)
+                        .outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+                        .where(MeetingParticipant.meeting_id == m.id)).all()
+    stays: dict[int, list[Stay]] = {}
+    for s in db.scalars(select(MeetingAttendanceSession).where(MeetingAttendanceSession.meeting_id == m.id).order_by(MeetingAttendanceSession.joined_at)):
+        stays.setdefault(s.user_id, []).append(Stay(s.joined_at, s.left_at or m.ended_at, s.end_reason or ("ended" if m.ended_at else None)))
+    sec_rows = db.execute(select(Registration.student_id, Section.name).join(Section, Section.id == Registration.section_id)
+                          .where(Registration.student_id.in_([u.id for _p, u, _sp in people])).order_by(Registration.id)).all()
+    section_of = {sid: name for sid, name in sec_rows}
+    host = db.get(User, m.organizer_id)
+    order = {"host": 0, "participant": 1, "observer": 2}
+    people.sort(key=lambda r: (order.get(r[0].role, 3), (r[2].reg_no if r[2] else "") or "", r[1].full_name))
+    legacy = False
+    summary_rows, log_rows, fills, items = [], [], {}, []
+    for i, (p, u, sp) in enumerate(people, start=1):
+        mine = stays.get(u.id, [])
+        if not mine and p.first_joined_at:            # meetings held before join/leave sessions were recorded
+            legacy = True
+            mine = [Stay(p.first_joined_at, p.left_at or m.ended_at, "ended" if not p.left_at or p.left_at == m.ended_at else "left")]
+        a = summarise(mine, m.started_at, m.ended_at)
+        role = {"host": "Supervisor (host)", "observer": "Internship Coordinator"}.get(p.role, "Student")
+        status = "Removed by host" if p.status == "removed" and a.joins else ("Declined from waiting room" if p.status == "denied" and not a.joins else a.status)
+        summary_rows.append([i, sp.reg_no if sp else "", u.full_name, u.email, (sp.phone if sp else "") or "", section_of.get(u.id, ""), role, status,
+                             pkt(a.first_joined), pkt(a.last_left), a.minutes, a.percent if a.percent is not None else "", a.joins, a.rejoins, stays_text(a.stays)])
+        if a.joins == 0:
+            fills[i - 1] = "FEE2E2"           # absent: light red
+        elif "Late" in status or "early" in status or "Removed" in status:
+            fills[i - 1] = "FEF3C7"           # partial: light amber
+        for n, st in enumerate(a.stays, start=1):
+            mins = round(((st.left_at or m.ended_at or st.joined_at) - st.joined_at).total_seconds() / 60, 1)
+            log_rows.append([u.full_name, sp.reg_no if sp else "", role, n, "Joined" if n == 1 else "Rejoined", pkt(st.joined_at, True), pkt(st.left_at, True), mins,
+                             REASON_LABEL.get(st.reason, st.reason)])
+        items.append({"user_id": u.id, "name": u.full_name, "reg_no": sp.reg_no if sp else None, "email": u.email, "role": p.role, "status": status,
+                      "first_joined": a.first_joined, "last_left": a.last_left, "minutes": a.minutes, "percent": a.percent, "joins": a.joins, "rejoins": a.rejoins})
+    students = [r for r in items if r["role"] == "participant"]
+    present = sum(1 for r in students if r["joins"] > 0)
+    audit(db, user, "meeting.attendance_export", "meeting", m.id, {"format": format})
+    db.commit()
+    if format == "json":
+        return {"meeting_id": m.id, "invited": len(students), "present": present, "absent": len(students) - present, "items": items, "legacy": legacy}
+    duration = round((m.ended_at - m.started_at).total_seconds() / 60) if m.started_at and m.ended_at else None
+    sections = sorted({section_of.get(r["user_id"], "") for r in students} - {""})
+    preamble = [("Meeting", m.title), ("Supervisor (host)", f"{host.full_name} <{host.email}>" if host else ""),
+                ("Section(s)", ", ".join(sections) or "—"), ("Scheduled", pkt(m.scheduled_at, True)),
+                ("Started", pkt(m.started_at, True) or "Not started"), ("Ended", pkt(m.ended_at, True)),
+                ("Duration (minutes)", duration if duration is not None else ""),
+                ("Students invited / present / absent", f"{len(students)} / {present} / {len(students) - present}"),
+                ("Times", "Pakistan Standard Time (PKT, UTC+5)"),
+                ("Rules", "Late = joined more than 10 min after start; Left early = last left more than 10 min before the end.")]
+    if legacy:
+        preamble.append(("Note", "This meeting was held before rejoin tracking was added: only the first join and the last leave were recorded."))
+    sheets = [
+        {"title": "Attendance", "preamble": preamble, "fills": fills, "rows": summary_rows,
+         "header": ["#", "Reg No", "Name", "Email", "Phone", "Section", "Role", "Attendance", "First joined", "Last left", "Minutes in meeting",
+                    "Attendance %", "Times joined", "Rejoins", "Join / leave times"]},
+        {"title": "Join log", "rows": log_rows,
+         "header": ["Name", "Reg No", "Role", "Stay #", "Event", "Joined at", "Left at", "Minutes", "How the stay ended"]},
+    ]
+    day = (m.started_at or m.scheduled_at).astimezone(PKT_TZ).strftime("%Y-%m-%d")
+    return workbook_response(sheets, export_filename(f"Attendance - {m.title} - {day}"))

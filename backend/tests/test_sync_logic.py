@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 from app.integrations.policy import KEEP_TYPES, due
 
-NOW = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 8, 1, 12, 17, tzinfo=timezone.utc)
 
 
 class Due(unittest.TestCase):
@@ -19,6 +19,11 @@ class Due(unittest.TestCase):
         self.assertFalse(due(s, NOW))
         s = NS(enabled=True, permitted=True, last_run_at=NOW - timedelta(minutes=30), interval_hours=1)
         self.assertFalse(due(s, NOW))
+
+    def test_never_starts_at_minute_zero(self):
+        s = NS(enabled=True, permitted=True, last_run_at=None, interval_hours=1)
+        self.assertFalse(due(s, NOW.replace(minute=0)))
+        self.assertTrue(due(s, NOW.replace(minute=1)))
 
     def test_only_internships_kept(self):
         self.assertEqual(KEEP_TYPES, {"internship"})

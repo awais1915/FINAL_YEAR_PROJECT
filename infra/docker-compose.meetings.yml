@@ -3,7 +3,10 @@
 services:
   livekit:
     image: livekit/livekit-server:latest      # pin a released version for production
-    command: --config /etc/livekit.yaml
+    # --node-ip: the address LiveKit tells browsers to send media to. Docker Desktop (Windows/macOS) cannot route to the
+    # container's internal 172.x address, so for a local demo it must be 127.0.0.1 (the default below). To let OTHER
+    # computers on the LAN join, set LIVEKIT_NODE_IP to this computer's LAN IP (for example 192.168.1.20).
+    command: --config /etc/livekit.yaml --bind 0.0.0.0 --node-ip ${LIVEKIT_NODE_IP:-127.0.0.1}
     restart: unless-stopped
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"

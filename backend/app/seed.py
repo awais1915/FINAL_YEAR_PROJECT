@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.security import hash_password
 from app.db import SessionLocal
-from app.models import (AcademicSession, CoordinatorProfile, Registration, Role, StudentProfile,
+from app.models import (AcademicSession, Batch, CoordinatorProfile, Registration, Role, Section, StudentProfile,
                         SupervisorAssignment, SupervisorProfile, SystemConfig, User)
 
 # (email, name, role) - the three demo logins
@@ -25,15 +25,15 @@ LEGACY_EMAILS = {  # earlier dev accounts, renamed in place so ids and history a
 # Second supervisor exists only to prove scoping; no password, cannot log in.
 OTHER_SUPERVISOR = ("supervisor2@internsync.demo", "Dr. Sana Malik (Sample Supervisor, no login)")
 
-# (reg_no, name, semester, cgpa, registration status, owner: 1 = demo supervisor, 2 = other supervisor)
+# (reg_no, name, semester, cgpa, registration status, owner: 1 = demo supervisor, 2 = other supervisor, academic_cohort)
 SAMPLE_STUDENTS = [
-    ("SAMPLE-1002", "Bilal Ahmed", 7, 3.40, "seeking_placement", 1),
-    ("SAMPLE-1003", "Hira Siddiqui", 7, 3.72, "placement_pending_verification", 1),
-    ("SAMPLE-1004", "Usman Tariq", 6, 3.05, "in_progress", 1),
-    ("SAMPLE-1005", "Fatima Noor", 7, 3.88, "approved", 2),
-    ("SAMPLE-1006", "Zain Abbas", 7, 2.95, "registered", 2),
-    ("SAMPLE-1007", "Maryam Iqbal", 6, 3.51, "seeking_placement", 2),
-    ("SAMPLE-1008", "Hamza Sheikh", 7, 3.20, "in_progress", 2),
+    ("SAMPLE-1002", "Bilal Ahmed", 7, 3.40, "seeking_placement", 1, "Fall 2024"),
+    ("SAMPLE-1003", "Hira Siddiqui", 7, 3.72, "placement_pending_verification", 1, "Fall 2024"),
+    ("SAMPLE-1004", "Usman Tariq", 6, 3.05, "in_progress", 1, "Spring 2024"),
+    ("SAMPLE-1005", "Fatima Noor", 7, 3.88, "approved", 2, "Fall 2023"),
+    ("SAMPLE-1006", "Zain Abbas", 7, 2.95, "registered", 2, "Fall 2024"),
+    ("SAMPLE-1007", "Maryam Iqbal", 6, 3.51, "seeking_placement", 2, "Spring 2024"),
+    ("SAMPLE-1008", "Hamza Sheikh", 7, 3.20, "in_progress", 2, "Fall 2023"),
 ]
 
 # Values quoted from the CUST Internship Policy and Faculty Supervisor Handbook. Items marked "needs confirmation"
@@ -84,16 +84,23 @@ def _ensure_user(db, email, name, role, password=None) -> User:
     return user
 
 
-def _ensure_student_profile(db, user, reg_no, semester, cgpa):
+def _ensure_student_profile(db, user, reg_no, semester, cgpa, academic_cohort="Fall 2024"):
     prof = db.get(StudentProfile, user.id)
     if prof is None:
-        db.add(StudentProfile(user_id=user.id, reg_no=reg_no, semester=semester, cgpa=cgpa))
+        prof = StudentProfile(user_id=user.id, reg_no=reg_no, semester=semester, cgpa=cgpa, academic_cohort=academic_cohort)
+        db.add(prof)
+    elif not prof.academic_cohort:
+        prof.academic_cohort = academic_cohort
     db.flush()
 
 
-def _ensure_supervisor_profile(db, user, designation):
-    if db.get(SupervisorProfile, user.id) is None:
-        db.add(SupervisorProfile(user_id=user.id, designation=designation))
+def _ensure_supervisor_profile(db, user, designation, phone=None):
+    prof = db.get(SupervisorProfile, user.id)
+    if prof is None:
+        prof = SupervisorProfile(user_id=user.id, designation=designation, phone=phone)
+        db.add(prof)
+    elif phone and not prof.phone:
+        prof.phone = phone
     db.flush()
 
 
@@ -111,12 +118,12 @@ def main() -> None:
         users = {}
         for email, name, role in DEMO_LOGINS:
             users[role] = _ensure_user(db, email, name, role, pw[role])
-        _ensure_student_profile(db, users[Role.student], "DEMO-0001", 7, 3.55)
-        _ensure_supervisor_profile(db, users[Role.supervisor], "Assistant Professor")
+        _ensure_student_profile(db, users[Role.student], "DEMO-0001", 7, 3.55, "Fall 2024")
+        _ensure_supervisor_profile(db, users[Role.supervisor], "Assistant Professor", "+92-51-111878787")
         if db.get(CoordinatorProfile, users[Role.coordinator].id) is None:
             db.add(CoordinatorProfile(user_id=users[Role.coordinator].id))
         other = _ensure_user(db, OTHER_SUPERVISOR[0], OTHER_SUPERVISOR[1], Role.supervisor)
-        _ensure_supervisor_profile(db, other, "Lecturer")
+        _ensure_supervisor_profile(db, other, "Lecturer", "+92-51-111878788")
 
         for key, (value, source) in POLICY_CONFIG.items():
             if db.get(SystemConfig, key) is None:
@@ -127,25 +134,55 @@ def main() -> None:
             db.add(session)
         db.flush()
 
-        def register(student_user_id, status, supervisor_user_id):
+        demo_batch = db.scalar(select(Batch).where(Batch.name == "Summer Internship 2026"))
+        if demo_batch is None:
+            demo_batch = Batch(name="Summer Internship 2026", term="Summer", year=2026, is_active=True)
+            db.add(demo_batch)
+            db.flush()
+
+        sec_a = db.scalar(select(Section).where(Section.session_id == session.id, Section.name == "Section A"))
+        if sec_a is None:
+            sec_a = Section(session_id=session.id, batch_id=demo_batch.id, supervisor_id=users[Role.supervisor].id, name="Section A", capacity=35)
+            db.add(sec_a)
+            db.flush()
+        else:
+            sec_a.batch_id = demo_batch.id
+            sec_a.supervisor_id = users[Role.supervisor].id
+
+        sec_b = db.scalar(select(Section).where(Section.session_id == session.id, Section.name == "Section B"))
+        if sec_b is None:
+            sec_b = Section(session_id=session.id, batch_id=demo_batch.id, supervisor_id=other.id, name="Section B", capacity=35)
+            db.add(sec_b)
+            db.flush()
+        else:
+            sec_b.batch_id = demo_batch.id
+            sec_b.supervisor_id = other.id
+
+        def register(student_user_id, status, supervisor_user_id, section_id):
             reg = db.scalar(select(Registration).where(
                 Registration.student_id == student_user_id, Registration.session_id == session.id))
             if reg is None:
-                reg = Registration(student_id=student_user_id, session_id=session.id, status=status)
+                reg = Registration(student_id=student_user_id, session_id=session.id, status=status,
+                                   batch_id=demo_batch.id, section_id=section_id)
                 db.add(reg)
                 db.flush()
+            else:
+                if reg.batch_id is None:
+                    reg.batch_id = demo_batch.id
+                if reg.section_id is None:
+                    reg.section_id = section_id
             has_open = db.scalar(select(SupervisorAssignment).where(
                 SupervisorAssignment.registration_id == reg.id, SupervisorAssignment.ended_at.is_(None)))
             if has_open is None:
                 db.add(SupervisorAssignment(registration_id=reg.id, supervisor_id=supervisor_user_id,
                                             reason="Demo seed assignment"))
 
-        register(users[Role.student].id, "seeking_placement", users[Role.supervisor].id)
-        for reg_no, name, sem, cgpa, status, owner in SAMPLE_STUDENTS:
+        register(users[Role.student].id, "seeking_placement", users[Role.supervisor].id, sec_a.id)
+        for reg_no, name, sem, cgpa, status, owner, cohort in SAMPLE_STUDENTS:
             email = f"{reg_no.lower()}@internsync.demo"
             su = _ensure_user(db, email, f"{name} (Sample)", Role.student)  # no password: cannot log in
-            _ensure_student_profile(db, su, reg_no, sem, cgpa)
-            register(su.id, status, users[Role.supervisor].id if owner == 1 else other.id)
+            _ensure_student_profile(db, su, reg_no, sem, cgpa, cohort)
+            register(su.id, status, users[Role.supervisor].id if owner == 1 else other.id, sec_a.id if owner == 1 else sec_b.id)
         db.commit()
     print("Seeded DEMO users, sample students, assignments and policy configuration.")
 

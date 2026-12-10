@@ -98,5 +98,69 @@ class Fetch(unittest.TestCase):
         self.assertEqual(J.dup_key("ABC Technologies Ltd", "Dev  Intern"), J.dup_key("abc technologies", "Dev Intern"))
 
 
+class CurrentApi(unittest.TestCase):
+    """GET https://jobicy.com/api/jobs with internship queries, geo=apac,anywhere and cursor pagination."""
+
+    def setUp(self):
+        self._sleep = J.time.sleep
+        J.time.sleep = lambda s: None
+
+    def tearDown(self):
+        J.time.sleep = self._sleep
+
+    def test_endpoint_queries_geo_and_cursor(self):
+        from urllib.parse import parse_qs, urlparse
+        seen = []
+
+        def op(req, timeout):
+            u = urlparse(req.full_url)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            seen.append((u.scheme + "://" + u.netloc + u.path, q))
+            if q.get("type") == "internship" and "cursor" not in q:
+                body = {"success": True, "jobs": [GOOD, {**GOOD, "id": 103}], "hasMore": True, "nextCursor": "c1"}
+            elif q.get("type") == "internship":
+                body = {"success": True, "jobs": [{**GOOD, "id": 104}], "hasMore": False, "nextCursor": None}
+            else:  # keyword queries return one listing already seen (cross-query duplicate) and one row without an id
+                body = {"success": True, "jobs": [GOOD, {"jobTitle": "No id"}], "hasMore": False, "nextCursor": None}
+            return Resp(json.dumps(body).encode())
+
+        out = J.fetch_internships(opener=op)
+        self.assertTrue(all(url == "https://jobicy.com/api/jobs" for url, _ in seen))
+        self.assertTrue(all(q["geo"] == "apac,anywhere" and q["count"] == "100" for _, q in seen))
+        self.assertEqual([q.get("cursor") for _, q in seen[:2]], [None, "c1"])  # followed nextCursor
+        self.assertEqual({(k, q[k]) for _, q in seen for k in ("type", "tag") if k in q}, set(J.QUERIES))
+        m = out["meta"]
+        self.assertEqual(m["requests"], len(seen))
+        # every raw row is accounted for: unique + cross-query duplicates
+        self.assertEqual(m["raw_rows"], len(out["jobs"]) + m["cross_query_duplicates"])
+        recs, skipped = J.parse_payload_detailed(out)
+        self.assertEqual({r.external_id for r in recs}, {"101", "103", "104"})
+        self.assertTrue(skipped and all(x["reason"] == "missing_id" for x in skipped))
+
+    def test_every_skipped_record_has_a_reason(self):
+        rows = [GOOD, "x", {**GOOD, "id": ""}, {**GOOD, "jobTitle": ""}, {**GOOD, "companyName": ""}, {**GOOD, "url": "ftp://x"}]
+        recs, skipped = J.parse_payload_detailed({"jobs": rows})
+        self.assertEqual(len(recs), 1)
+        self.assertEqual([x["reason"] for x in skipped],
+                         ["malformed_record", "missing_id", "missing_title", "missing_company", "missing_or_unsafe_url"])
+
+    def test_error_payload_and_retry_after(self):
+        with self.assertRaisesRegex(J.SourceError, "returned an error"):
+            J.parse_payload({"success": False, "error": "Invalid geo"})
+
+        def op(req, timeout):
+            raise urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "120"}, io.BytesIO())
+        with self.assertRaisesRegex(J.SourceError, "Retry after 120"):
+            J.fetch(opener=op)
+
+    def test_source_facts_only(self):
+        n = J.normalise({**GOOD, "jobTypeSlugs": ["internship"], "salaryMin": 500, "salaryMax": 800, "salaryCurrency": "USD",
+                         "salaryPeriod": "month"})
+        self.assertEqual(n.salary, "USD 500-800 per month")
+        self.assertIsNone(J.normalise(GOOD).salary)  # never estimated
+        self.assertIsNone(n.structured_weeks)  # Jobicy has no duration field
+        self.assertIn("Jobicy", J.enrich(n)["classification"]["attribution"])
+
+
 if __name__ == "__main__":
     unittest.main()

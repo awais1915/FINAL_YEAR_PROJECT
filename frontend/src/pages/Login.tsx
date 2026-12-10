@@ -1,4 +1,4 @@
-import { ClipboardCheck, GraduationCap, UserSearch, type LucideIcon } from 'lucide-react'
+import { ClipboardCheck, Eye, EyeOff, GraduationCap, UserSearch, type LucideIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Navigate } from 'react-router-dom'
 import { ApiError, type Role } from '@/lib/api'
@@ -30,6 +30,7 @@ export function Login() {
   const [role, setRole] = useState<Role | null>(null)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [help, setHelp] = useState(false)
@@ -142,6 +143,8 @@ export function Login() {
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Email Address</label>
                 <Input
                   type="email"
+                  data-label="Email address"
+                  maxLength={255}
                   placeholder="name@cust.edu.pk"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -150,13 +153,25 @@ export function Login() {
               </div>
               <div>
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Password</label>
-                <Input
-                  type="password"
-                  placeholder="Password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                />
+                <div className="relative">
+                  <Input
+                    type={showPassword ? 'text' : 'password'}
+                    data-label="Password"
+                    placeholder="Password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="pr-10"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((s) => !s)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 transition hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
               </div>
               {error && (
                 <p role="alert" className="text-xs text-red-600 dark:text-red-400 font-medium">

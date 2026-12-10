@@ -1,11 +1,13 @@
 """Dashboards, analytics (histograms) and CSV exports. Every number is a database count; nothing is hard-coded."""
 import csv
 import io
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timezone
+from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.access import assigned_student_ids
@@ -13,8 +15,8 @@ from app.audit import audit
 from app.db import get_db
 from app.deps import require_roles
 from app.domain.analytics import histogram, placement_state, placement_summary
-from app.models import (ActivityLog, Application, IssueReport, Meeting, Notification, Offer, Opportunity, Placement, ProgressReport,
-                        Registration, Role, StudentProfile, SupervisorAssignment, SupervisorProfile, TaskSubmission, User)
+from app.models import (ActivityLog, Application, Batch, CVDocument, CVExtraction, IssueReport, Meeting, Notification, Offer, Opportunity, Placement, ProgressReport,
+                        Registration, Role, Section, StudentProfile, SupervisorAssignment, SupervisorProfile, TaskSubmission, User)
 from app.routers.supervision import LIVE_PLACEMENT, _result, meeting_compliance
 
 router = APIRouter(prefix="/api", tags=["insights"])
@@ -103,7 +105,49 @@ def supervisor_analytics(user: User = Depends(sup_only), db: Session = Depends(g
     return {"students": len(ids), "placement": summary, "logs_by_status": lstat, "reports_by_status": rstat,
             "log_submissions_by_week": _log_week_hist(db, ids), "result_histogram": _score_hist(db, ids), "upcoming_meetings": upcoming,
             "to_review": lstat.get("submitted", 0) + rstat.get("submitted", 0),
+            "placements_awaiting_verification": summary["pending_verification"],
             "open_issues": db.scalar(select(func.count()).select_from(IssueReport).where(IssueReport.student_id.in_(ids or [-1]), IssueReport.status == "open")) or 0}
+
+
+def _next_actions(db: Session, user: User, pl, logs_rows, nxt, apps: dict) -> list[dict]:
+    """Priority actions for the student dashboard, derived only from stored records (no invented due dates).
+    kind: offer | log | resubmit | meeting | profile | apply. tone: green (decide/submit) | amber (fix) | blue (info)."""
+    out: list[dict] = []
+    for o in db.scalars(select(Offer).where(Offer.student_id == user.id, Offer.student_decision == "pending",
+                                            Offer.review_status != "rejected").order_by(Offer.decision_deadline.is_(None), Offer.decision_deadline).limit(2)):
+        meta = [x for x in (o.role_title, label_mode(o.work_mode)) if x]
+        if o.start_date and o.end_date:
+            meta.append(f"{max(1, round((o.end_date - o.start_date).days / 7))} weeks")
+        out.append({"kind": "offer", "tone": "green", "title": f"Review offer from {o.organisation_name}", "meta": meta,
+                    "due": o.decision_deadline.isoformat() if o.decision_deadline else None, "status": None,
+                    "action": "View & respond", "to": "offers"})
+    for l in logs_rows:
+        if l.status == "returned":
+            out.append({"kind": "resubmit", "tone": "amber", "title": f"Resubmit weekly log – Week {l.week_no}", "meta": ["Returned by your supervisor"],
+                        "due": None, "status": "Returned", "action": "Fix & resubmit", "to": "logs?tab=weekly"})
+    if pl is not None and pl.status in LIVE_PLACEMENT:
+        draft = next((l for l in logs_rows if l.status == "draft"), None)
+        done = [l.week_no for l in logs_rows if l.status in ("submitted", "reviewed")]
+        week = draft.week_no if draft else (max(done) + 1 if done else 1)
+        out.append({"kind": "log", "tone": "blue", "title": f"Submit weekly log – Week {week}",
+                    "meta": [f"{len(done)} submitted so far"], "due": None,
+                    "status": "Draft / pending submission" if draft else "Not started", "action": "Log hours now", "to": "logs?tab=weekly"})
+    if nxt is not None:
+        out.append({"kind": "meeting", "tone": "blue", "title": nxt.title, "meta": ["Scheduled meeting"],
+                    "due": nxt.scheduled_at.isoformat(), "status": None, "action": "View details", "to": "meetings"})
+    cv = db.scalar(select(CVDocument).where(CVDocument.student_id == user.id, CVDocument.is_current))
+    ext = db.get(CVExtraction, cv.id) if cv else None
+    if ext is None or ext.confirmed is None:
+        out.append({"kind": "profile", "tone": "amber", "title": "Upload your CV and confirm your details" if cv is None else "Confirm the details extracted from your CV",
+                    "meta": ["Needed for AI matching and for applying"], "due": None, "status": None, "action": "Open Profile & CV", "to": "profile"})
+    if pl is None and not sum(apps.values()):
+        out.append({"kind": "apply", "tone": "blue", "title": "Find and apply to an internship", "meta": ["You have not applied anywhere yet"],
+                    "due": None, "status": None, "action": "Discover internships", "to": "internships"})
+    return out[:5]
+
+
+def label_mode(m: str | None) -> str | None:
+    return {"remote": "Remote", "onsite": "On-site", "hybrid": "Hybrid"}.get(m or "")
 
 
 @router.get("/student/summary")
@@ -119,6 +163,7 @@ def student_summary(user: User = Depends(student_only), db: Session = Depends(ge
     logs_rows = db.scalars(select(ActivityLog).where(ActivityLog.student_id == user.id).order_by(ActivityLog.week_no)).all()
     recent = db.scalars(select(Notification).where(Notification.user_id == user.id).order_by(Notification.id.desc()).limit(6)).all()
     return {
+        "next_actions": _next_actions(db, user, pl, logs_rows, nxt, apps),
         "name": user.full_name,
         "placement_state": placement_state(pl.status if pl else None),
         "applications": apps,
@@ -135,46 +180,291 @@ def student_summary(user: User = Depends(student_only), db: Session = Depends(ge
     }
 
 
-# ============================ CSV export ============================
+# ============================ Section-wise reports (Coordinator, READ-ONLY) ============================
+@router.get("/coordinator/reports/section-analytics")
+def section_analytics(section_id: int | None = Query(None), batch_id: int | None = Query(None),
+                      user: User = Depends(coord), db: Session = Depends(get_db)):
+    """Analytics for one section (or one batch, or everyone). Read-only: nothing here changes marks or reports.
+    Every figure is a database count; a section without data returns zeros and empty lists, never estimates."""
+    scope: dict = {"section": None, "batch": None, "supervisor": None}
+    stmt = select(Registration.student_id)
+    if section_id is not None:
+        sec = db.get(Section, section_id)
+        if sec is None:
+            raise HTTPException(404, "Section not found")
+        stmt = stmt.where(Registration.section_id == section_id)
+        sup = db.get(User, sec.supervisor_id) if sec.supervisor_id else None
+        b = db.get(Batch, sec.batch_id) if sec.batch_id else None
+        scope = {"section": {"id": sec.id, "name": sec.name}, "batch": {"id": b.id, "name": b.name} if b else None,
+                 "supervisor": {"id": sup.id, "name": sup.full_name} if sup else None}
+    elif batch_id is not None:
+        b = db.get(Batch, batch_id)
+        if b is None:
+            raise HTTPException(404, "Batch not found")
+        stmt = stmt.where(Registration.batch_id == batch_id)
+        scope["batch"] = {"id": b.id, "name": b.name}
+    ids = sorted(set(db.scalars(stmt)))
+    if section_id is None and batch_id is None:
+        ids = sorted(set(db.scalars(select(StudentProfile.user_id))))
+    sid_in = StudentProfile.user_id.in_(ids or [-1])
+
+    pl = {sid: st for sid, st in db.execute(select(Placement.student_id, Placement.status)
+                                            .where(Placement.student_id.in_(ids or [-1]), Placement.status != "cancelled"))}
+    log_counts: dict[int, dict] = {}
+    for sid, st, c in db.execute(select(ActivityLog.student_id, ActivityLog.status, func.count())
+                                 .where(ActivityLog.student_id.in_(ids or [-1])).group_by(ActivityLog.student_id, ActivityLog.status)):
+        log_counts.setdefault(sid, {})[st] = c
+    rep_counts: dict[int, dict] = {}
+    cycles: dict[int, dict] = {}
+    for sid, cyc, st in db.execute(select(ProgressReport.student_id, ProgressReport.cycle_no, ProgressReport.status)
+                                   .where(ProgressReport.student_id.in_(ids or [-1]))):
+        rep_counts.setdefault(sid, {})[st] = rep_counts.get(sid, {}).get(st, 0) + 1
+        cycles.setdefault(cyc, {"cycle": cyc, "draft": 0, "submitted": 0, "reviewed": 0, "returned": 0})[st] = \
+            cycles.get(cyc, {}).get(st, 0) + 1
+    people = {u: (n, r) for u, n, r in db.execute(select(User.id, User.full_name, StudentProfile.reg_no)
+                                                  .join(StudentProfile, StudentProfile.user_id == User.id).where(sid_in))}
+    students, scores, passed, failed, incomplete, published = [], [], 0, 0, 0, 0
+    for sid in ids:
+        if sid not in people:
+            continue
+        r = _result(db, sid, only_published=False)
+        if r["complete"]:
+            scores.append(r["weighted_percent"])
+            passed += int(bool(r["passed"]))
+            failed += int(r["passed"] is False)
+        else:
+            incomplete += 1
+        published += int(bool(r["published"]))
+        lc, rc = log_counts.get(sid, {}), rep_counts.get(sid, {})
+        students.append({"student_id": sid, "name": people[sid][0], "reg_no": people[sid][1],
+                         "placement_state": placement_state(pl.get(sid)),
+                         "logs_submitted": lc.get("submitted", 0) + lc.get("reviewed", 0), "logs_reviewed": lc.get("reviewed", 0),
+                         "reports_submitted": rc.get("submitted", 0) + rc.get("reviewed", 0), "reports_reviewed": rc.get("reviewed", 0),
+                         "result": {"complete": r["complete"], "weighted_percent": r["weighted_percent"], "partial_percent": r["partial_percent"],
+                                    "passed": r["passed"], "published": r["published"], "missing": r["missing"], "grade": r["grade"]}})
+    students.sort(key=lambda x: (x["reg_no"] or "", x["name"]))
+    log_status: dict[str, int] = {}
+    for lc in log_counts.values():
+        for k, v in lc.items():
+            log_status[k] = log_status.get(k, 0) + v
+    report_status: dict[str, int] = {}
+    for rc in rep_counts.values():
+        for k, v in rc.items():
+            report_status[k] = report_status.get(k, 0) + v
+    return {
+        "scope": scope, "students_count": len(students),
+        "placement": placement_summary(len(students), [pl.get(x["student_id"]) for x in students if x["student_id"] in pl]),
+        "results": {"histogram": histogram(scores, 0, 100, 10), "complete": len(scores), "incomplete": incomplete,
+                    "average_percent": round(sum(scores) / len(scores), 1) if scores else None,
+                    "highest_percent": max(scores) if scores else None, "lowest_percent": min(scores) if scores else None,
+                    "passed": passed, "failed": failed, "published": published},
+        "logs": {"by_status": log_status, "by_week": _log_week_hist(db, ids)},
+        "reports": {"by_status": report_status, "by_cycle": [cycles[k] for k in sorted(cycles)]},
+        "students": students,
+    }
+
+
+# ============================ CSV / Excel export ============================
 def _safe(v) -> str:
     s = "" if v is None else str(v)
     return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s  # spreadsheet formula-injection guard
 
 
-def _csv(rows: list[list], header: list[str]) -> Response:
-    buf = io.StringIO()
-    w = csv.writer(buf)
+def _cell(v):
+    """Excel cell value: numbers stay numbers, datetimes become readable text (Excel cannot hold tz-aware values),
+    everything else goes through the formula-injection guard."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, (int, float, Decimal)):
+        return float(v) if isinstance(v, Decimal) else v
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, date):
+        return v.isoformat()
+    return _safe(v)
+
+
+def _filename(stem: str, ext: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9 ._-]+", " ", stem)
+    return re.sub(r"\s+", " ", clean).strip() + "." + ext
+
+
+def _file(rows: list[list], header: list[str], stem: str = "export", fmt: str = "csv", sheet: str = "Export") -> Response:
+    name = _filename(stem, "xlsx" if fmt == "xlsx" else "csv")
+    disposition = {"Content-Disposition": f'attachment; filename="{name}"', "Access-Control-Expose-Headers": "Content-Disposition"}
+    if fmt == "xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = sheet[:31]
+        ws.append(header)
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="1E40AF")
+        for r in rows:
+            ws.append([_cell(x) for x in r])
+        for i, h in enumerate(header, start=1):
+            width = max([len(str(h))] + [len(str(_cell(r[i - 1]))) for r in rows[:500]])
+            ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = min(max(10, width + 2), 45)
+        ws.freeze_panes = "A2"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers=disposition)
+    out = io.StringIO()
+    w = csv.writer(out)
     w.writerow(header)
     for r in rows:
         w.writerow([_safe(x) for x in r])
-    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=export.csv"})
+    return Response(out.getvalue(), media_type="text/csv", headers=disposition)
+
+
+def _csv(rows: list[list], header: list[str]) -> Response:  # kept for existing callers
+    return _file(rows, header)
+
+
+EXPORT_TITLE = {"students": "Students", "placements": "Placements", "applications": "Applications", "results": "Results"}
+
+
+def export_scope(db: Session, batch_id: int | None, section_id: int | None) -> tuple[str, list[int] | None]:
+    """Returns (human scope name, student ids in scope or None for everyone). A section implies its own batch;
+    a section that does not belong to the chosen batch is rejected rather than silently exporting the wrong group."""
+    batch = db.get(Batch, batch_id) if batch_id else None
+    if batch_id and not batch:
+        raise HTTPException(404, "Batch not found")
+    section = db.get(Section, section_id) if section_id else None
+    if section_id and not section:
+        raise HTTPException(404, "Section not found")
+    if section and batch and section.batch_id != batch.id:
+        raise HTTPException(422, "This section is not part of the selected batch")
+    if section and not batch and section.batch_id:
+        batch = db.get(Batch, section.batch_id)
+    if not batch and not section:
+        return "All Batches", None
+    stmt = select(Registration.student_id).distinct()
+    if section:
+        stmt = stmt.where(Registration.section_id == section.id)
+    else:
+        stmt = stmt.where(Registration.batch_id == batch.id)
+    ids = list(db.scalars(stmt).all())
+    sec_label = section.name if section and section.name.lower().startswith("section") else f"Section {section.name}" if section else ""
+    name = f"{batch.name if batch else ''} {sec_label}".strip() if section else f"{batch.name} All Sections"
+    return name, ids
+
+
+def _reg_map(db: Session) -> dict[int, tuple[str, str]]:
+    """student_id -> (batch, section) from the student's most recent registration."""
+    rows = db.execute(
+        select(Registration.student_id, Registration.id, Batch.name, Section.name)
+        .outerjoin(Batch, Batch.id == Registration.batch_id)
+        .outerjoin(Section, Section.id == Registration.section_id)
+        .order_by(Registration.id)
+    ).all()
+    return {sid: (b or "", sec or "") for sid, _rid, b, sec in rows}
 
 
 @router.get("/coordinator/export/{kind}")
-def export(kind: str, user: User = Depends(coord), db: Session = Depends(get_db)):
-    if kind == "students":
-        rows = db.execute(select(StudentProfile.reg_no, User.full_name, User.email, StudentProfile.semester, StudentProfile.cgpa, Placement.status)
-                          .join(User, User.id == StudentProfile.user_id).outerjoin(Placement, (Placement.student_id == User.id) & (Placement.status != "cancelled"))
-                          .order_by(StudentProfile.reg_no)).all()
-        out = _csv([[r, n, e, s, c, placement_state(p)] for r, n, e, s, c, p in rows], ["reg_no", "name", "email", "semester", "cgpa", "placement_state"])
-    elif kind == "placements":
-        rows = db.execute(select(StudentProfile.reg_no, User.full_name, Offer.organisation_name, Offer.role_title, Placement.status, Placement.verified_at)
-                          .join(Offer, Offer.id == Placement.offer_id).join(User, User.id == Placement.student_id)
-                          .join(StudentProfile, StudentProfile.user_id == Placement.student_id).order_by(Placement.id)).all()
-        out = _csv([list(r) for r in rows], ["reg_no", "name", "organisation", "role", "status", "verified_at"])
-    elif kind == "applications":
-        rows = db.execute(select(User.full_name, Opportunity.title, Application.status, Application.created_at)
-                          .join(Opportunity, Opportunity.id == Application.opportunity_id).join(User, User.id == Application.student_id).order_by(Application.id)).all()
-        out = _csv([list(r) for r in rows], ["student", "opportunity", "status", "applied_at"])
-    elif kind == "results":
-        rows = []
-        for uid, reg, name in db.execute(select(StudentProfile.user_id, StudentProfile.reg_no, User.full_name).join(User, User.id == StudentProfile.user_id).order_by(StudentProfile.reg_no)).all():
-            r = _result(db, uid, only_published=False)
-            rows.append([reg, name, *(r["components"][k]["obtained"] if r["components"][k] else "" for k in r["weights"]),
-                         r["weighted_percent"] if r["complete"] else "incomplete", "" if r["passed"] is None else ("pass" if r["passed"] else "fail"), r["published"]])
-        out = _csv(rows, ["reg_no", "name", "onsite_supervisor", "report_viva", "faculty_evaluation", "activity_log", "weighted_percent", "result", "published"])
-    else:
+def export(
+    kind: str,
+    q: str = Query("", max_length=100),
+    batch_id: int | None = None,
+    cohort: str | None = Query(None, max_length=60),
+    section_id: int | None = None,
+    supervisor_id: int | None = None,
+    unsectioned: bool = False,
+    format: str = Query("csv", pattern="^(csv|xlsx)$"),
+    user: User = Depends(coord),
+    db: Session = Depends(get_db),
+):
+    if kind not in EXPORT_TITLE:
         raise HTTPException(404, "Unknown export")
-    audit(db, user, "export", "export", kind)
+    scope_name, scope_ids = export_scope(db, batch_id, section_id)
+    stem = f"{scope_name} {EXPORT_TITLE[kind]}"
+    in_scope = (lambda col: col.in_(scope_ids)) if scope_ids is not None else (lambda col: true())
+    regs = _reg_map(db)
+    if kind == "students":
+        stmt = (
+            select(
+                StudentProfile.reg_no,
+                User.full_name,
+                User.email,
+                StudentProfile.phone,
+                StudentProfile.academic_cohort,
+                Batch.name,
+                Section.name,
+                StudentProfile.semester,
+                StudentProfile.cgpa,
+                Placement.status,
+                Registration.id,
+            )
+            .join(User, User.id == StudentProfile.user_id)
+            .outerjoin(Registration, Registration.student_id == StudentProfile.user_id)
+            .outerjoin(Batch, Batch.id == Registration.batch_id)
+            .outerjoin(Section, Section.id == Registration.section_id)
+            .outerjoin(Placement, (Placement.student_id == User.id) & (Placement.status != "cancelled"))
+        )
+        if batch_id:
+            stmt = stmt.where(Registration.batch_id == batch_id)
+        if cohort and cohort.strip():
+            stmt = stmt.where(func.lower(StudentProfile.academic_cohort) == cohort.strip().lower())
+        if section_id:
+            stmt = stmt.where(Registration.section_id == section_id)
+        if unsectioned:
+            stmt = stmt.where(Registration.section_id.is_(None))
+        if supervisor_id:
+            stmt = stmt.join(
+                SupervisorAssignment,
+                (SupervisorAssignment.registration_id == Registration.id)
+                & (SupervisorAssignment.supervisor_id == supervisor_id)
+                & (SupervisorAssignment.ended_at.is_(None)),
+            )
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            stmt = stmt.where(or_(User.full_name.ilike(like), StudentProfile.reg_no.ilike(like), User.email.ilike(like)))
+        rows = db.execute(stmt.order_by(StudentProfile.reg_no)).all()
+        sup_map = dict(
+            db.execute(
+                select(SupervisorAssignment.registration_id, User.full_name)
+                .join(User, User.id == SupervisorAssignment.supervisor_id)
+                .where(SupervisorAssignment.ended_at.is_(None))
+            ).all()
+        )
+        out = _file(
+            [
+                [r, n, e, ph or "", coh or "", bname or "", sname or "", sup_map.get(rid, ""), s, c, placement_state(p)]
+                for r, n, e, ph, coh, bname, sname, s, c, p, rid in rows
+            ],
+            ["reg_no", "name", "email", "phone", "academic_cohort", "batch", "section", "supervisor", "semester", "cgpa", "placement_state"],
+            stem, format, "Students",
+        )
+    elif kind == "placements":
+        rows = db.execute(select(Placement.student_id, StudentProfile.reg_no, User.full_name, Offer.organisation_name, Offer.role_title, Placement.status, Placement.verified_at)
+                          .join(Offer, Offer.id == Placement.offer_id).join(User, User.id == Placement.student_id)
+                          .join(StudentProfile, StudentProfile.user_id == Placement.student_id)
+                          .where(in_scope(Placement.student_id)).order_by(StudentProfile.reg_no, Placement.id)).all()
+        out = _file([[reg, name, *regs.get(sid, ("", "")), org, role, st, ver] for sid, reg, name, org, role, st, ver in rows],
+                    ["reg_no", "name", "batch", "section", "organisation", "role", "status", "verified_at"], stem, format, "Placements")
+    elif kind == "applications":
+        rows = db.execute(select(Application.student_id, StudentProfile.reg_no, User.full_name, Opportunity.title, Application.status, Application.created_at)
+                          .join(Opportunity, Opportunity.id == Application.opportunity_id).join(User, User.id == Application.student_id)
+                          .join(StudentProfile, StudentProfile.user_id == Application.student_id)
+                          .where(in_scope(Application.student_id)).order_by(StudentProfile.reg_no, Application.id)).all()
+        out = _file([[reg, name, *regs.get(sid, ("", "")), title, st, at] for sid, reg, name, title, st, at in rows],
+                    ["reg_no", "student", "batch", "section", "opportunity", "status", "applied_at"], stem, format, "Applications")
+    else:  # results
+        rows = []
+        for uid, reg, name in db.execute(select(StudentProfile.user_id, StudentProfile.reg_no, User.full_name).join(User, User.id == StudentProfile.user_id)
+                                         .where(in_scope(StudentProfile.user_id)).order_by(StudentProfile.reg_no)).all():
+            r = _result(db, uid, only_published=False)
+            rows.append([reg, name, *regs.get(uid, ("", "")), *(r["components"][k]["obtained"] if r["components"][k] else "" for k in r["weights"]),
+                         r["weighted_percent"] if r["complete"] else "incomplete", r["grade"]["letter"] if r["grade"] else "",
+                         r["grade"]["points"] if r["grade"] else "", "" if r["passed"] is None else ("pass" if r["passed"] else "fail"), r["published"]])
+        out = _file(rows, ["reg_no", "name", "batch", "section", "onsite_supervisor", "report_viva", "faculty_evaluation", "activity_log", "weighted_percent",
+                           "grade", "grade_points", "result", "published"],
+                    stem, format, "Results")
+    audit(db, user, "export", "export", kind, {"scope": scope_name, "format": format})
     db.commit()
     return out

@@ -31,7 +31,7 @@ class ApplicationStatus(str, Enum):
 
 
 class PlacementStatus(str, Enum):
-    """Four placement states of SRS Module 6. Only the Coordinator may promote; never automatic."""
+    """Four placement states of SRS Module 6. Assigned Supervisor verifies; Coordinator may officially approve."""
     offer_uploaded = "offer_uploaded"
     verified = "verified"
     officially_approved = "officially_approved"
@@ -39,7 +39,7 @@ class PlacementStatus(str, Enum):
 
 
 A, P = ApplicationStatus, PlacementStatus
-_ST, _CO, _SY = Actor.student, Actor.coordinator, Actor.system
+_ST, _SU, _CO, _SY = Actor.student, Actor.supervisor, Actor.coordinator, Actor.system
 
 # (from, to) -> actors allowed to trigger it
 APPLICATION_TRANSITIONS: dict[tuple[A, A], frozenset[Actor]] = {
@@ -67,8 +67,8 @@ APPLICATION_TRANSITIONS: dict[tuple[A, A], frozenset[Actor]] = {
     (A.offer_received, A.expired): frozenset({_CO, _SY}),
 }
 PLACEMENT_TRANSITIONS: dict[tuple[P, P], frozenset[Actor]] = {
-    (P.offer_uploaded, P.verified): frozenset({_CO}),
-    (P.offer_uploaded, P.cancelled): frozenset({_CO}),
+    (P.offer_uploaded, P.verified): frozenset({_SU}),
+    (P.offer_uploaded, P.cancelled): frozenset({_SU, _CO}),
     (P.verified, P.officially_approved): frozenset({_CO}),
     (P.verified, P.cancelled): frozenset({_CO}),
     (P.officially_approved, P.cancelled): frozenset({_CO}),

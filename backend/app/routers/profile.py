@@ -8,7 +8,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from app.validation import TRIMMED, clean_email
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -68,11 +69,17 @@ def _cv_out(cv: CVDocument) -> dict:
 
 # ---------------- Profile ----------------
 class PrefsIn(BaseModel):
+    model_config = TRIMMED
     phone: str | None = Field(None, max_length=30, pattern=r"^[0-9+\-\s()]*$")
     personal_email: str | None = Field(None, max_length=255)
     domains: list[str] = Field(default_factory=list, max_length=10)
     work_modes: list[str] = Field(default_factory=list, max_length=3)
     locations: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("personal_email")
+    @classmethod
+    def _personal_email(cls, v: str | None) -> str | None:
+        return clean_email(v) if v else None
 
 
 @router.get("/student/profile")
@@ -302,6 +309,7 @@ def get_extraction(cv_id: int, user: User = Depends(get_current_user), db: Sessi
 
 
 class ConfirmIn(BaseModel):
+    model_config = TRIMMED
     summary: str | None = Field(None, max_length=600)
     skills: list[str] = Field(default_factory=list, max_length=80)
     languages: list[str] = Field(default_factory=list, max_length=40)

@@ -25,6 +25,7 @@ interface OfferItem {
   review_status: string
   review_note: string | null
   placement_status: string | null
+  replacement_pending?: boolean
   created_at?: string
 }
 
@@ -50,13 +51,13 @@ export function StudentOffers() {
     setBusy(true)
     try {
       const { offer, decision } = pendingDecision
-      await api(`/api/student/offers/${offer.id}/decision`, {
+      const res = await api<{ message?: string }>(`/api/student/offers/${offer.id}/decision`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       })
       flash.ok(
         decision === 'accept'
-          ? 'Offer accepted. Waiting for Internship Coordinator verification.'
+          ? res?.message ?? 'Offer accepted. Waiting for your assigned supervisor to verify it.'
           : 'Offer declined.'
       )
       setPendingDecision(null)
@@ -92,7 +93,7 @@ export function StudentOffers() {
             <Pill value={placement.data.state} />
           </div>
           <span className="text-xs text-slate-500">
-            An offer becomes a confirmed placement only after you accept it and the Coordinator verifies it.
+            An offer becomes a confirmed placement only after you accept it and your assigned supervisor verifies it.
           </span>
         </Card>
       )}
@@ -150,6 +151,14 @@ export function StudentOffers() {
                       </td>
                       <td className="px-4 py-3">
                         <Pill value={reviewBadge} />
+                        {o.replacement_pending && (
+                          <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                            Will replace your current placement once your supervisor verifies it
+                          </p>
+                        )}
+                        {o.review_note && o.review_note.startsWith('Replaced by') && (
+                          <p className="mt-1 text-xs text-slate-500">{o.review_note}</p>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap justify-end gap-1.5">
@@ -246,7 +255,7 @@ export function StudentOffers() {
                 </div>
               </div>
               <div>
-                <span className="text-slate-500">Coordinator Verification:</span>
+                <span className="text-slate-500">Supervisor Verification:</span>
                 <div className="mt-1">
                   <Pill
                     value={
@@ -261,7 +270,7 @@ export function StudentOffers() {
 
             {detailOffer.review_note && (
               <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/50 dark:text-rose-300">
-                <strong>Coordinator Note:</strong> {detailOffer.review_note}
+                <strong>Review Note:</strong> {detailOffer.review_note}
               </div>
             )}
 
@@ -316,7 +325,7 @@ export function StudentOffers() {
         message={
           pendingDecision
             ? pendingDecision.decision === 'accept'
-              ? `Accept the offer for "${pendingDecision.offer.role_title}" at ${pendingDecision.offer.organisation_name}? Once accepted, it will be sent to the Internship Coordinator for placement verification.`
+              ? `Accept the offer for "${pendingDecision.offer.role_title}" at ${pendingDecision.offer.organisation_name}? Once accepted, it will be sent to your assigned supervisor for placement verification.${placement.data && placement.data.state !== 'unplaced' ? ' After verification it will replace your current placement.' : ''}`
               : `Reject the offer for "${pendingDecision.offer.role_title}" at ${pendingDecision.offer.organisation_name}? This decision cannot be undone.`
             : ''
         }

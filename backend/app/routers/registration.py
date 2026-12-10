@@ -156,12 +156,14 @@ async def students_commit(file: UploadFile = File(...), default_batch: str | Non
                 u = User(email=d["email"], full_name=d["full_name"], role=Role.student, is_active=True)  # no password: sign-in is via the university account
                 db.add(u)
                 db.flush()
-                db.add(StudentProfile(user_id=u.id, reg_no=d["reg_no"], semester=d["semester"], cgpa=d["cgpa"]))
+                db.add(StudentProfile(user_id=u.id, reg_no=d["reg_no"], academic_cohort=d["batch"], semester=d["semester"], cgpa=d["cgpa"]))
                 db.flush()
                 uid, created = u.id, created + 1
             else:
                 uid, linked = d["user_id"], linked + 1
                 sp = db.get(StudentProfile, uid)
+                if d.get("batch") and not sp.academic_cohort:
+                    sp.academic_cohort = d["batch"]
                 if d["semester"] is not None:
                     sp.semester = d["semester"]
                 if d["cgpa"] is not None:

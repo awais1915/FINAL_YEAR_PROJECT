@@ -48,14 +48,46 @@ def _live(td, n=1, **kw):
     return sup, studs, mid
 
 
-def test_coordinator_has_no_student_meeting_module(td):
+def test_coordinator_sees_all_meetings_but_cannot_host_or_moderate(td):
     sup = td.supervisor(); st = td.student(supervisor_id=sup["id"])
     mid = _create(sup, [st])
     c = auth_header("coordinator")
+    # cannot create, start, end, moderate, change settings or toggle action items
     assert client.post("/api/meetings", json={"title": "x y z", "scheduled_at": _when(), "student_ids": [st["id"]]}, headers=c).status_code == 403
-    for method, path in (("get", "/api/meetings"), ("get", f"/api/meetings/{mid}"), ("post", f"/api/meetings/{mid}/join"),
-                         ("post", f"/api/meetings/{mid}/end"), ("get", f"/api/meetings/{mid}/messages"), ("get", "/api/meetings/server-status")):
-        assert getattr(client, method)(path, headers=c).status_code == 403, path
+    for path in (f"/api/meetings/{mid}/start", f"/api/meetings/{mid}/end", f"/api/meetings/{mid}/cancel",
+                 f"/api/meetings/{mid}/participants/{st['id']}/remove"):
+        assert client.post(path, headers=c).status_code == 403, path
+    assert client.post(f"/api/meetings/{mid}/settings", json={"locked": True}, headers=c).status_code == 403
+    # can see every meeting with supervisor, section and status, without being invited
+    items = client.get("/api/meetings?when=all", headers=c).json()["items"]
+    me = next(i for i in items if i["id"] == mid)
+    assert me["supervisor"]["id"] == sup["id"] and "sections" in me and me["is_host"] is False and me["my_status"] is None
+    assert client.get(f"/api/meetings/{mid}", headers=c).status_code == 200
+    assert client.get("/api/meetings/server-status", headers=c).status_code == 200
+    # participation is optional and only possible once the supervisor started the meeting
+    r = client.post(f"/api/meetings/{mid}/join", headers=c)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_started"
+
+
+def test_coordinator_joins_any_live_meeting_without_waiting_room_and_host_can_remove(td, livekit):
+    sup, (st,), mid = _live(td)  # waiting room ON
+    other_sup, (other_st,), other_mid = _live(td)  # a different supervisor / section
+    c = auth_header("coordinator")
+    live = {i["id"] for i in client.get("/api/meetings?when=live", headers=c).json()["items"]}
+    assert {mid, other_mid} <= live
+    for m in (mid, other_mid):
+        j = client.post(f"/api/meetings/{m}/join", headers=c).json()
+        assert j["status"] == "allowed" and j["role"] == "coordinator" and not j["is_host"]
+        claims = jwt.decode(j["token"], SECRET, algorithms=["HS256"])
+        assert not claims["video"]["roomAdmin"]
+    # the coordinator is not invited automatically to anything else and is listed as an observer
+    parts = client.get(f"/api/meetings/{mid}/participants", headers=sup["headers"]).json()["items"]
+    assert any(p["role"] == "observer" for p in parts)
+    assert client.get(f"/api/meetings/{mid}/messages", headers=c).status_code == 200
+    # the host can still remove the coordinator from their meeting
+    coord_id = next(p["user_id"] for p in parts if p["role"] == "observer")
+    assert client.post(f"/api/meetings/{mid}/participants/{coord_id}/remove", headers=sup["headers"]).status_code == 200
+    assert client.post(f"/api/meetings/{mid}/join", headers=c).status_code == 403
 
 
 def test_only_supervisor_creates_and_only_for_assigned_students(td):

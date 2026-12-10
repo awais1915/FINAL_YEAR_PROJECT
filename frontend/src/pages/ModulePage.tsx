@@ -6,12 +6,15 @@ import type { Role } from '@/lib/api'
 import { NAV } from '@/lib/nav'
 import { Announcements } from '@/pages/Announcements'
 import { CoordinatorHome } from '@/pages/CoordinatorHome'
+import { CoordinatorMeetings } from '@/pages/CoordinatorMeetings'
+import { CoordinatorAIMatching } from '@/pages/CoordinatorAIMatching'
 import { CoordinatorOpportunities } from '@/pages/CoordinatorOpportunities'
 import { CoordinatorPlacement } from '@/pages/CoordinatorPlacement'
 import { CoordinatorReports } from '@/pages/CoordinatorReports'
 import { CoordinatorSettings } from '@/pages/CoordinatorSettings'
 import { CoordinatorSources } from '@/pages/CoordinatorSources'
 import { CoordinatorStudents } from '@/pages/CoordinatorStudents'
+import { CoordinatorSupervisors } from '@/pages/CoordinatorSupervisors'
 import { EvaluationPage } from '@/pages/Evaluation'
 import { ChatPage } from '@/pages/ChatPage'
 import { Meetings } from '@/pages/Meetings'
@@ -27,6 +30,7 @@ import { StudentOffers } from '@/pages/StudentOffers'
 import { StudentOpportunities } from '@/pages/StudentOpportunities'
 import { StudentResults } from '@/pages/StudentResults'
 import { SupervisorHome } from '@/pages/SupervisorHome'
+import { SupervisorPlacements } from '@/pages/SupervisorPlacements'
 import { SupervisorProgress } from '@/pages/SupervisorProgress'
 import { SupervisorStudents } from '@/pages/SupervisorStudents'
 import { Support } from '@/pages/Support'
@@ -51,6 +55,7 @@ const PAGES: Record<Role, Record<string, () => ReactElement>> = {
   supervisor: {
     dashboard: () => <SupervisorHome />,
     students: () => <SupervisorStudents />,
+    placements: () => <SupervisorPlacements />,
     progress: () => <SupervisorProgress />,
     evaluation: () => <EvaluationPage />,
     meetings: () => <Meetings />,
@@ -61,12 +66,16 @@ const PAGES: Record<Role, Record<string, () => ReactElement>> = {
   coordinator: {
     dashboard: () => <CoordinatorHome />,
     students: () => <CoordinatorStudents />,
+    supervisors: () => <CoordinatorSupervisors />,
     placement: () => <CoordinatorPlacement />,
     opportunities: () => <CoordinatorOpportunities />,
     sources: () => <CoordinatorSources />,
     reports: () => <CoordinatorReports />,
+    meetings: () => <CoordinatorMeetings />,
+    'ai-matching': () => <CoordinatorAIMatching />,
     announcements: () => <Announcements />,
     documents: () => <Resources />,
+    support: () => <Support />,
     settings: () => <CoordinatorSettings />,
     assistant: () => <ChatPage />, notifications: () => <Notifications />,
   },

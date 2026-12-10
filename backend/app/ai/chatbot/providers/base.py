@@ -21,8 +21,21 @@ class ProviderInfo:
     note: str = ""
 
 
+@dataclass(frozen=True)
+class Health:
+    """Result of a live connection check. state: connected | unverified | model_missing | unavailable | error."""
+    state: str
+    message: str
+    model: str = ""            # the model name as reported by the provider when connected
+    latency_ms: int | None = None
+
+
 class ChatProvider(Protocol):
     info: ProviderInfo
+
+    def check(self, timeout: float) -> Health:
+        """Cheap reachability check that never sends a prompt."""
+        ...
 
     def generate(self, messages: list[dict], timeout: float) -> str:
         """messages: [{"role": "system"|"user"|"assistant", "content": str}]. Returns the assistant text or raises ProviderError."""

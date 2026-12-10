@@ -51,6 +51,30 @@ def admin_token(*, api_key: str, api_secret: str, room: str, ttl_seconds: int = 
                        "video": {"roomCreate": True, "roomList": True, "roomAdmin": True, "room": room}}, api_secret, algorithm="HS256")
 
 
+def http_base_from_ws(ws_url: str) -> str:
+    """ws://host:7880 -> http://host:7880, wss://h -> https://h. Empty string when the URL is not usable."""
+    p = urlparse(ws_url or "")
+    scheme = {"ws": "http", "wss": "https", "http": "http", "https": "https"}.get(p.scheme)
+    return f"{scheme}://{p.netloc}" if scheme and p.hostname else ""
+
+
+def ping(http_url: str, opener=urllib.request.urlopen, timeout: float = 2.0) -> bool:
+    """True when something answers HTTP at the media server URL. LiveKit answers GET / with 200 "OK".
+    Any HTTP status counts as reachable (the process is up); refused connections, DNS errors and time-outs do not.
+    No credentials are sent."""
+    p = urlparse(http_url or "")
+    if p.scheme not in {"http", "https"} or not p.hostname:
+        return False
+    try:
+        with opener(urllib.request.Request(http_url.rstrip("/") + "/", method="GET"), timeout=timeout) as r:
+            r.read()
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
 class RoomService:
     def __init__(self, http_url: str, api_key: str, api_secret: str, opener=urllib.request.urlopen, timeout: float = 5.0):
         p = urlparse(http_url or "")

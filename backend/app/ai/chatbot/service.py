@@ -40,12 +40,41 @@ def get_welcome(user: User) -> ChatWelcomeOut:
     return ChatWelcomeOut(role=user.role.value, assistant_name=cfg["assistant_name"], welcome=cfg["welcome"], suggestions=cfg["suggestions"])
 
 
-def get_status(user: User) -> ChatStatusOut:
+_health_cache: dict = {}
+HEALTH_TTL_SECONDS = 20  # one real check per configuration every 20 s, however many browsers ask
+
+
+def check_connection(p, now: float | None = None) -> dict:
+    """Live, cached reachability check of the configured provider. Never sends a prompt or exposes keys/URLs."""
+    import time
+    from datetime import datetime, timezone
+    now = time.monotonic() if now is None else now
+    if p is None:
+        return {"state": "not_configured", "message": "No AI model is configured (CHATBOT_PROVIDER / CHATBOT_MODEL).", "model": "",
+                "checked_at": datetime.now(timezone.utc).isoformat(), "latency_ms": None}
+    key = (p.info.name, p.info.model, id(p))
+    hit = _health_cache.get(key)
+    if hit and now - hit[0] < HEALTH_TTL_SECONDS:
+        return hit[1]
+    try:
+        h = p.check(timeout=3.0 if p.info.is_local else 4.0)
+        out = {"state": h.state, "message": h.message, "model": h.model if h.state == "connected" else "", "latency_ms": h.latency_ms}
+    except Exception:  # a broken provider must not break the page
+        log.exception("AI provider health check failed")
+        out = {"state": "error", "message": "The connection check failed unexpectedly.", "model": "", "latency_ms": None}
+    out["checked_at"] = datetime.now(timezone.utc).isoformat()
+    _health_cache.clear()
+    _health_cache[key] = (now, out)
+    return out
+
+
+def get_status(user: User, check: bool = False) -> ChatStatusOut:
     p = get_provider(settings)
     info = p.info if p else None
     return ChatStatusOut(provider=info.name if info else "none", model=info.model if info else "", configured=bool(info and info.configured),
                          is_local=bool(info and info.is_local), note=info.note if info else "No AI model is configured. The assistant can show database summaries and policy excerpts only.",
-                         assistant_name=WELCOME[user.role]["assistant_name"], role=user.role.value)
+                         assistant_name=WELCOME[user.role]["assistant_name"], role=user.role.value,
+                         connection=check_connection(p) if check else None)
 
 
 # ----------------------------------------------------------------------------- conversations (owner only)

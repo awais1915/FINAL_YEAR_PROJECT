@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { ChatMessage, TypingIndicator } from '@/components/chat/ChatParts'
 import { useAuth } from '@/lib/auth'
 import { useChatbot } from '@/lib/useChatbot'
+import { modelDotClass, useModelStatus } from '@/lib/useModelStatus'
 
 interface Pos { right: number; bottom: number }
 
@@ -14,6 +15,7 @@ export function ChatWidget() {
   const bot = useChatbot(user?.id)
   const posKey = `ips_chat_pos_${user?.id ?? 0}`
   const [open, setOpen] = useState(false)
+  const ms = useModelStatus(open)   // checked only while the widget is open
   const [pos, setPos] = useState<Pos>(() => { try { const p = JSON.parse(localStorage.getItem(posKey) ?? 'null') as Pos | null; if (p && Number.isFinite(p.right) && Number.isFinite(p.bottom)) return p } catch { /* default */ } return { right: 20, bottom: 20 } })
   const [text, setText] = useState('')
   const drag = useRef<{ x: number; y: number; r: number; b: number; moved: boolean } | null>(null)
@@ -45,7 +47,7 @@ export function ChatWidget() {
       <button aria-label={`Open ${name}`} title="Drag to move, click to open" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
         style={{ right: pos.right, bottom: pos.bottom, touchAction: 'none' }}
         className="fixed z-40 inline-flex h-14 w-14 cursor-grab items-center justify-center rounded-full bg-navy text-white shadow-lg ring-2 ring-white/70 transition hover:scale-105 active:cursor-grabbing">
-        <Bot size={26} /><span className={`absolute right-1 top-1 h-3 w-3 rounded-full border-2 border-navy ${bot.status?.configured ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+        <Bot size={26} />
       </button>
     )
   }
@@ -55,7 +57,10 @@ export function ChatWidget() {
       <header className="flex items-center gap-2.5 bg-navy px-3.5 py-3 text-white">
         <span className="inline-flex h-9 w-9 items-center justify-center rounded-full ring-2 ring-white/80"><Bot size={18} /></span>
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{name}</p>
-          <p className="truncate text-[11px] text-blue-200">{bot.status?.configured ? 'AI model connected' : 'AI model not connected'}</p></div>
+          <p className="flex items-center gap-1.5 truncate text-[11px] text-blue-200" role="status" title={ms.message || undefined}>
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${modelDotClass(ms.state)}`} />
+            <span className="truncate">AI Model: {ms.label}{ms.state === 'connected' && ms.model ? ` · ${ms.model}` : ''}</span>
+          </p></div>
         <button onClick={bot.newChat} aria-label="New conversation" title="New conversation" className="rounded-lg p-1.5 hover:bg-white/10"><Plus size={16} /></button>
         <Link to={`/${user.role}/assistant`} onClick={() => setOpen(false)} aria-label="Open full chat page" title="Open full chat page" className="rounded-lg p-1.5 hover:bg-white/10"><Maximize2 size={16} /></Link>
         <button onClick={() => setOpen(false)} aria-label="Minimise assistant" title="Minimise" className="rounded-lg p-1.5 hover:bg-white/10"><Minus size={16} /></button>

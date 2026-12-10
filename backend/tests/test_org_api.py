@@ -111,7 +111,8 @@ def test_rate_limit_and_unconfigured_graceful_handling():
 def test_sync_org_api_creates_and_updates_without_duplicates_and_hides_secrets():
     c = auth_header("coordinator")
     res = client.get("/api/coordinator/sources", headers=c).json()
-    assert "org_api" in {s["key"] for s in res["items"]}
+    assert {s["key"] for s in res["items"]} == {"jobicy", "jooble", "remotive"}
+    assert "org_api" in res
     assert "secret" not in json.dumps(res).lower()
 
     with SessionLocal() as db:

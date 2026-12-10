@@ -36,13 +36,13 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(can_start_placement(A.offer_received))
         self.assertTrue(can_start_placement(A.offer_accepted))
 
-    def test_placement_only_coordinator_no_auto_promotion(self):
-        chk_p(P.offer_uploaded, P.verified, Actor.coordinator)
-        for actor in (Actor.student, Actor.supervisor, Actor.system):
+    def test_placement_only_supervisor_no_auto_promotion(self):
+        chk_p(P.offer_uploaded, P.verified, Actor.supervisor)
+        for actor in (Actor.student, Actor.coordinator, Actor.system):
             with self.assertRaises(TransitionError):
                 chk_p(P.offer_uploaded, P.verified, actor)
         with self.assertRaises(TransitionError):  # cannot jump to officially approved
-            chk_p(P.offer_uploaded, P.officially_approved, Actor.coordinator)
+            chk_p(P.offer_uploaded, P.officially_approved, Actor.supervisor)
 
 
 class Grading(unittest.TestCase):

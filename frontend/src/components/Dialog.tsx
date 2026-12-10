@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/primitives'
@@ -19,20 +20,29 @@ export function Modal({ open, title, description, onClose, children, maxWidthCla
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // keep the page behind the dialog from scrolling (important on phones)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prev
+    }
   }, [open, onClose])
 
   if (!open) return null
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-900/50 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
     >
       <div
-        className={`relative max-h-[90vh] w-full ${maxWidthClass} overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
+        className={`relative max-h-[92dvh] w-full ${maxWidthClass} overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-h-[90vh] sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
           <div>
@@ -50,7 +60,8 @@ export function Modal({ open, title, description, onClose, children, maxWidthCla
         </div>
         <div className="mt-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -62,6 +73,9 @@ export interface ConfirmDialogProps {
   cancelLabel?: string
   destructive?: boolean
   busy?: boolean
+  extraActionLabel?: string
+  extraActionDestructive?: boolean
+  onExtraAction?: () => void
   onConfirm: () => void
   onCancel: () => void
 }
@@ -74,6 +88,9 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   destructive = false,
   busy = false,
+  extraActionLabel,
+  extraActionDestructive = true,
+  onExtraAction,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -81,14 +98,14 @@ export function ConfirmDialog({
     <Modal open={open} title={title} onClose={onCancel} maxWidthClass="max-w-md">
       <div className="space-y-4 text-sm">
         <div className="flex items-start gap-3">
-          {destructive && (
+          {(destructive || onExtraAction) && (
             <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
               <AlertTriangle size={17} />
             </span>
           )}
           <p className="text-slate-600 dark:text-slate-300">{message}</p>
         </div>
-        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+        <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
           <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>
             {cancelLabel}
           </Button>
@@ -101,6 +118,17 @@ export function ConfirmDialog({
           >
             {busy ? 'Processing…' : confirmLabel}
           </Button>
+          {onExtraAction && extraActionLabel && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={onExtraAction}
+              disabled={busy}
+              className={extraActionDestructive ? 'bg-rose-600 text-white hover:bg-rose-700 dark:bg-rose-600 dark:hover:bg-rose-700' : ''}
+            >
+              {busy ? 'Processing…' : extraActionLabel}
+            </Button>
+          )}
         </div>
       </div>
     </Modal>

@@ -1,5 +1,20 @@
 import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { Card } from '@/components/ui/primitives'
+
+/** Card frame for a chart; `bare` renders the chart without its own card (when embedded in a dashboard panel). */
+function Shell({ title, hint, bare, children }: { title: string; hint?: string; bare?: boolean; children: ReactNode }) {
+  if (bare) return <div aria-label={title}>{hint && <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">{hint}</p>}{children}</div>
+  return (
+    <Card className="p-5">
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
+        {hint && <span className="text-xs text-slate-500 dark:text-slate-400">{hint}</span>}
+      </div>
+      {children}
+    </Card>
+  )
+}
 
 /** Coordinated chart colours: blue, green, purple, orange, teal, pink. */
 export const PALETTE = ['#2563eb', '#10b981', '#8b5cf6', '#f97316', '#14b8a6', '#ec4899']
@@ -47,19 +62,30 @@ export interface Bar {
 }
 
 /** Vertical bar chart / histogram drawn from real data (SVG, responsive). */
-export function BarChart({ title, data, hint }: { title: string; data: Bar[]; hint?: string }) {
+export function BarChart({
+  title,
+  data,
+  hint,
+  color,
+  bare,
+  emptyText = 'No activity recorded yet',
+}: {
+  title: string
+  data: Bar[]
+  hint?: string
+  /** One colour for every bar (histograms). Without it each bar takes the next palette colour. */
+  color?: string
+  bare?: boolean
+  emptyText?: string
+}) {
   const max = Math.max(1, ...data.map((d) => d.value))
   const total = data.reduce((s, d) => s + d.value, 0)
   const W = 48
   const H = 130
   return (
-    <Card className="p-5">
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-        {hint && <span className="text-xs text-slate-500 dark:text-slate-400">{hint}</span>}
-      </div>
+    <Shell title={title} hint={hint} bare={bare}>
       {total === 0 ? (
-        <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">No activity recorded yet</p>
+        <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">{emptyText}</p>
       ) : (
         <div className="mt-4 overflow-x-auto">
           <svg
@@ -86,6 +112,9 @@ export function BarChart({ title, data, hint }: { title: string; data: Bar[]; hi
               const h = Math.max(d.value > 0 ? 4 : 0, Math.round((d.value / max) * H))
               return (
                 <g key={d.label} transform={`translate(${i * W},0)`}>
+                  {color && d.value === 0 && (
+                    <rect x={10} y={H + 10} width={W - 20} height={4} rx={2} className="fill-slate-200 dark:fill-slate-700" />
+                  )}
                   <rect
                     x={10}
                     y={H - h + 14}
@@ -93,7 +122,7 @@ export function BarChart({ title, data, hint }: { title: string; data: Bar[]; hi
                     height={h}
                     rx={4}
                     className="ips-grow-y cursor-default transition-opacity hover:opacity-80"
-                    style={{ fill: PALETTE[i % PALETTE.length], animationDelay: `${i * 45}ms` }}
+                    style={{ fill: color ?? PALETTE[i % PALETTE.length], animationDelay: `${i * 45}ms` }}
                   >
                     <title>{`${d.label}: ${d.value}`}</title>
                   </rect>
@@ -119,7 +148,7 @@ export function BarChart({ title, data, hint }: { title: string; data: Bar[]; hi
           </svg>
         </div>
       )}
-    </Card>
+    </Shell>
   )
 }
 
@@ -233,10 +262,17 @@ export function DonutChart({
   title,
   data,
   hint,
+  bare,
+  centerLabel = 'Total',
+  showPercent,
 }: {
   title: string
-  data: { label: string; value: number; color?: string }[]
+  /** `to` makes a legend row a link to the matching filtered list. */
+  data: { label: string; value: number; color?: string; to?: string }[]
   hint?: string
+  bare?: boolean
+  centerLabel?: string
+  showPercent?: boolean
 }) {
   const total = data.reduce((s, d) => s + d.value, 0)
   const palette = PALETTE
@@ -258,16 +294,12 @@ export function DonutChart({
   })
 
   return (
-    <Card className="p-5">
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-        {hint && <span className="text-xs text-slate-500 dark:text-slate-400">{hint}</span>}
-      </div>
+    <Shell title={title} hint={hint} bare={bare}>
       {total === 0 ? (
         <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">No records yet</p>
       ) : (
-        <div className="mt-4 flex flex-wrap items-center justify-around gap-4">
-          <div className="relative h-28 w-28">
+        <div className="mt-4 flex flex-wrap items-center justify-around gap-x-6 gap-y-4">
+          <div className={bare ? 'relative h-36 w-36' : 'relative h-28 w-28'}>
             <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
               <circle cx="50" cy="50" r={R} fill="none" stroke="currentColor" strokeWidth="12" className="text-slate-100 dark:text-slate-800" />
               {segments.map((s) => (
@@ -286,58 +318,95 @@ export function DonutChart({
             </svg>
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
               <span className="text-lg font-bold text-slate-900 dark:text-slate-100">{total}</span>
-              <span className="text-[10px] text-slate-500 dark:text-slate-400">Total</span>
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">{centerLabel}</span>
             </div>
           </div>
-          <ul className="space-y-1.5 text-xs">
-            {data.map((d, i) => (
-              <li key={d.label} className="flex items-center justify-between gap-4">
-                <span className="flex items-center gap-2 text-slate-600 capitalize dark:text-slate-300">
-                  <span
-                    className="inline-block h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: d.color ?? palette[i % palette.length] }}
-                  />
-                  {d.label}
-                </span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">{d.value}</span>
-              </li>
-            ))}
+          <ul className={bare ? 'min-w-[12rem] flex-1 space-y-1 text-sm' : 'space-y-1.5 text-xs'}>
+            {data.map((d, i) => {
+              const row = (
+                <>
+                  <span className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: d.color ?? palette[i % palette.length] }}
+                    />
+                    {d.label}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">{d.value}</span>
+                    {showPercent && (
+                      <span className="w-12 rounded-full bg-slate-100 py-0.5 text-center text-[11px] font-medium tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {total > 0 ? Math.round((d.value / total) * 100) : 0}%
+                      </span>
+                    )}
+                  </span>
+                </>
+              )
+              return (
+                <li key={d.label}>
+                  {d.to ? (
+                    <Link
+                      to={d.to}
+                      className="-mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-1 transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                      aria-label={`${d.label}: ${d.value}. Open list`}
+                    >
+                      {row}
+                    </Link>
+                  ) : (
+                    <div className={bare ? 'flex items-center justify-between gap-4 py-1' : 'flex items-center justify-between gap-4'}>{row}</div>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}
-    </Card>
+    </Shell>
   )
 }
 
 /** Horizontal bars for category breakdowns (status, domain, workload). */
-export function HBars({ title, data, hint }: { title: string; data: Bar[]; hint?: string }) {
+export function HBars({
+  title,
+  data,
+  hint,
+  bare,
+  colors,
+  suffix = '',
+  emptyText = 'No data yet',
+}: {
+  title: string
+  data: Bar[]
+  hint?: string
+  bare?: boolean
+  /** Per-row colours (e.g. semantic funnel stages); falls back to the palette. */
+  colors?: string[]
+  suffix?: string
+  emptyText?: string
+}) {
   const max = Math.max(1, ...data.map((d) => d.value))
   return (
-    <Card className="p-5">
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-        {hint && <span className="text-xs text-slate-500 dark:text-slate-400">{hint}</span>}
-      </div>
+    <Shell title={title} hint={hint} bare={bare}>
       {data.length === 0 || data.every((d) => d.value === 0) ? (
-        <p className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">No data yet</p>
+        <p className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">{emptyText}</p>
       ) : (
         <ul className="mt-3 space-y-2.5">
           {data.map((d, i) => (
             <li key={d.label} className="text-xs">
               <div className="mb-1 flex justify-between text-slate-600 capitalize dark:text-slate-300">
                 <span>{d.label}</span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">{d.value}</span>
+                <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">{d.value}{suffix}</span>
               </div>
               <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800">
                 <div
                   className="ips-grow-x h-2 rounded-full"
-                  style={{ width: `${(d.value / max) * 100}%`, background: PALETTE[i % PALETTE.length], animationDelay: `${i * 60}ms` }}
+                  style={{ width: `${(d.value / max) * 100}%`, background: colors?.[i] ?? PALETTE[i % PALETTE.length], animationDelay: `${i * 60}ms` }}
                 />
               </div>
             </li>
           ))}
         </ul>
       )}
-    </Card>
+    </Shell>
   )
 }

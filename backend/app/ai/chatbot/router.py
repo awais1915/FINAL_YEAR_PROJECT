@@ -1,5 +1,5 @@
 """API for the three role-specific AI assistants. One router, one service: the Chat page and the floating widget both use it."""
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.ai.chatbot import service
@@ -17,8 +17,9 @@ def chatbot_welcome(user: User = Depends(get_current_user)):
 
 
 @router.get("/status", response_model=ChatStatusOut)
-def chatbot_status(user: User = Depends(get_current_user)):
-    return service.get_status(user)
+def chatbot_status(check: bool = Query(False), user: User = Depends(get_current_user)):
+    """check=true performs a live (cached 20 s) reachability check of the configured model service."""
+    return service.get_status(user, check=check)
 
 
 @router.get("/conversations", response_model=dict)

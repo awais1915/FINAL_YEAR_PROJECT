@@ -4,17 +4,19 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from app.validation import PHONE_PATTERN, TRIMMED
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.access import active_registration, assigned_student_ids, notify, safe_file, store_dir, supervisor_of
+from app.access import active_registration, assigned_student_ids, config_value, notify, safe_file, store_dir, supervisor_of
 from app.audit import audit
 from app.db import get_db
+from app.core.security import hash_password
 from app.deps import get_current_user, require_roles
 from app.domain import files as filelib
 from app.domain.grading import validate_weights
-from app.models import (AcademicSession, Announcement, AnnouncementRead, AuditLog, Notification, Registration, Resource,
+from app.models import (AcademicSession, Announcement, CoordinatorProfile, AnnouncementRead, AuditLog, Notification, Registration, Resource,
                         Role, Section, SupervisorAssignment, SupervisorProfile, SystemConfig, User)
 
 router = APIRouter(prefix="/api", tags=["platform"])
@@ -75,6 +77,7 @@ def clear_all_notifications(user: User = Depends(get_current_user), db: Session 
 
 # ============================ Announcements ============================
 class AnnouncementIn(BaseModel):
+    model_config = TRIMMED
     title: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=3, max_length=5000)
     audience: str = Field("all", pattern="^(all|students|supervisors)$")
@@ -345,6 +348,7 @@ def delete_resource(rid: int, user: User = Depends(coord), db: Session = Depends
 
 # ============================ Sessions and configuration ============================
 class SessionIn(BaseModel):
+    model_config = TRIMMED
     name: str = Field(min_length=3, max_length=100)
     calendar: dict = Field(default_factory=dict)
 
@@ -468,9 +472,13 @@ def list_users(role: str | None = Query(None, pattern="^(student|supervisor|coor
 
 
 class SupervisorIn(BaseModel):
+    model_config = TRIMMED
     full_name: str = Field(min_length=3, max_length=150)
     email: str = Field(pattern=r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+    department: str = Field("Software Engineering", min_length=2, max_length=100)
     designation: str | None = Field(None, max_length=100)
+    phone: str | None = Field(None, max_length=30, pattern=PHONE_PATTERN)
+    max_students: int | None = Field(None, ge=1, le=500)
 
 
 @router.post("/coordinator/supervisors", status_code=201)
@@ -482,7 +490,13 @@ def add_supervisor(data: SupervisorIn, user: User = Depends(coord), db: Session 
     u = User(email=email, full_name=data.full_name.strip(), role=Role.supervisor, is_active=True)
     db.add(u)
     db.flush()
-    db.add(SupervisorProfile(user_id=u.id, designation=data.designation))
+    db.add(SupervisorProfile(
+        user_id=u.id,
+        department=data.department.strip(),
+        designation=(data.designation or "").strip() or None,
+        phone=(data.phone or "").strip() or None,
+        max_students=data.max_students,
+    ))
     audit(db, user, "user.create_supervisor", "user", u.id)
     db.commit()
     return {"id": u.id}
@@ -495,7 +509,99 @@ def set_active(uid: int, active: bool, user: User = Depends(coord), db: Session 
         raise HTTPException(404, "User not found")
     if u.id == user.id:
         raise HTTPException(409, "You cannot deactivate your own account.")
+    if not active and u.role is Role.coordinator and (db.scalar(select(func.count()).select_from(User).where(
+            User.role == Role.coordinator, User.is_active.is_(True))) or 0) <= 1:
+        raise HTTPException(409, "At least one active Coordinator account must remain.")
     u.is_active = active
     audit(db, user, "user.activate" if active else "user.deactivate", "user", u.id)
     db.commit()
     return {"is_active": u.is_active}
+
+
+# ============================ Coordinator management ============================
+_EMAIL = r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
+
+
+def password_problems(password: str, email: str, full_name: str) -> list[str]:
+    """Initial-password policy (pure function, unit-tested). Empty list = acceptable."""
+    p = password or ""
+    out = []
+    if len(p) < 10:
+        out.append("at least 10 characters")
+    if len(p) > 128:
+        out.append("at most 128 characters")
+    if not any(c.islower() for c in p) or not any(c.isupper() for c in p):
+        out.append("both upper- and lower-case letters")
+    if not any(c.isdigit() for c in p):
+        out.append("at least one digit")
+    low = p.lower()
+    local = (email or "").split("@")[0].lower()
+    if (len(local) >= 4 and local in low) or any(len(w) >= 4 and w.lower() in low for w in (full_name or "").split()):
+        out.append("must not contain your name or e-mail")
+    return out
+
+
+def generate_password() -> str:
+    """Random initial password that always satisfies password_problems (shown once, never stored in plain text)."""
+    import secrets
+    import string
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(14))
+        if any(c.islower() for c in pw) and any(c.isupper() for c in pw) and any(c.isdigit() for c in pw):
+            return pw
+
+
+class CoordinatorIn(BaseModel):
+    full_name: str = Field(min_length=3, max_length=150)
+    email: str = Field(max_length=255, pattern=_EMAIL)
+    department: str = Field("Software Engineering", min_length=2, max_length=100)
+    generate_password: bool = False
+    password: str | None = Field(None, max_length=128)
+    confirm_password: str | None = Field(None, max_length=128)
+
+    @field_validator("full_name", "department", mode="before")
+    @classmethod
+    def _trim(cls, v):  # names are trimmed; passwords are never altered
+        return v.strip() if isinstance(v, str) else v
+
+
+@router.get("/coordinator/coordinators")
+def list_coordinators(user: User = Depends(coord), db: Session = Depends(get_db)):
+    rows = db.execute(select(User, CoordinatorProfile).outerjoin(CoordinatorProfile, CoordinatorProfile.user_id == User.id)
+                      .where(User.role == Role.coordinator).order_by(User.full_name)).all()
+    return {"items": [{"id": u.id, "name": u.full_name, "email": u.email, "is_active": u.is_active, "is_me": u.id == user.id,
+                       "department": p.department if p else None, "created_at": u.created_at} for u, p in rows]}
+
+
+@router.post("/coordinator/coordinators", status_code=201)
+def create_coordinator(data: CoordinatorIn, user: User = Depends(coord), db: Session = Depends(get_db)):
+    """Only an existing, active Coordinator can add another Coordinator (same users table, same login and RBAC).
+    The password is hashed with bcrypt; a generated password is returned ONCE in this response and never stored or logged."""
+    email = data.email.strip().lower()
+    name = " ".join(data.full_name.split())
+    domains = config_value(db, "auth.allowed_email_domains", None)
+    if isinstance(domains, list) and domains and not any(email.endswith("@" + d.lower().lstrip("@")) for d in domains):
+        raise HTTPException(422, f"The e-mail must belong to an allowed domain: {', '.join(domains)}.")
+    if db.scalar(select(User.id).where(func.lower(User.email) == email)):
+        raise HTTPException(409, "An account with this e-mail already exists.")
+    generated = None
+    if data.generate_password:
+        password = generated = generate_password()
+    else:
+        password = data.password or ""
+        if password != (data.confirm_password or ""):
+            raise HTTPException(422, "Password and confirmation do not match.")
+        problems = password_problems(password, email, name)
+        if problems:
+            raise HTTPException(422, "Password needs " + ", ".join(problems) + ".")
+    u = User(email=email, full_name=name, role=Role.coordinator, is_active=True, password_hash=hash_password(password))
+    db.add(u)
+    db.flush()
+    db.add(CoordinatorProfile(user_id=u.id, department=data.department.strip()))
+    audit(db, user, "user.create_coordinator", "user", u.id, {"email": email, "password": "generated" if generated else "set by creator"})
+    db.commit()
+    out = {"id": u.id, "email": u.email, "full_name": u.full_name, "role": "coordinator"}
+    if generated:
+        out["initial_password"] = generated  # shown once so it can be handed over securely; not retrievable later
+    return out

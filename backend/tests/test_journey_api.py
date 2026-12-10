@@ -2,6 +2,7 @@
 import io
 import uuid
 
+import pytest
 from docx import Document
 
 from tests.test_auth import auth_header, client
@@ -58,8 +59,10 @@ def test_full_placement_journey_and_permissions():
     assert client.get("/api/student/placement", headers=s).json()["state"] == "pending_verification"
     pid = client.get("/api/coordinator/placements?status=offer_uploaded", headers=c).json()["items"][0]["id"]
     assert client.post(f"/api/coordinator/placements/{pid}/verify", json={}, headers=s).status_code == 403
+    assert client.post(f"/api/coordinator/placements/{pid}/verify", json={}, headers=c).status_code == 403  # coordinator cannot verify
     assert client.post(f"/api/coordinator/placements/{pid}/approve", json={}, headers=c).status_code == 409  # cannot skip verification
-    assert client.post(f"/api/coordinator/placements/{pid}/verify", json={}, headers=c).status_code == 200
+    assert client.get("/api/supervisor/placements?status=offer_uploaded", headers=sup).json()["items"][0]["id"] == pid
+    assert client.post(f"/api/supervisor/placements/{pid}/verify", json={}, headers=sup).status_code == 200
     assert client.get("/api/student/placement", headers=s).json()["state"] == "placed"
     stats = client.get("/api/coordinator/analytics", headers=c).json()["placement"]
     assert stats["placed_total"] >= 1 and stats["placed"] + stats["approved"] == stats["placed_total"]
@@ -102,3 +105,34 @@ def test_self_found_upload_validation_and_no_instant_placement():
     assert r.json()["offer"]["student_decision"] == "pending"
     assert client.get(f"/api/offers/{oid}/letter", headers=s).status_code == 200
     assert client.get(f"/api/offers/{oid}/letter").status_code == 401
+
+
+def test_placed_student_can_change_placement_via_supervisor_verification():
+    c, s, sup = auth_header("coordinator"), auth_header("student"), auth_header("supervisor")
+    before = client.get("/api/student/placement", headers=s).json()
+    if before["state"] not in ("placed", "approved", "pending_verification"):
+        pytest.skip("needs the placement from the journey test")
+    data = {"organisation_name": f"Replacement Org {uuid.uuid4().hex[:6]}", "role_title": "New Intern"}
+    oid = client.post("/api/student/self-found", data=data, files={"letter": ("o.pdf", b"%PDF-1.4 fake")}, headers=s).json()["offer"]["id"]
+    r = client.post(f"/api/student/offers/{oid}/decision", json={"decision": "accept"}, headers=s)
+    assert r.status_code == 200 and r.json()["replacement_pending"] is True
+    # the current placement is untouched until the supervisor verifies
+    assert client.get("/api/student/placement", headers=s).json()["offer"]["id"] == before["offer"]["id"]
+    # only the assigned supervisor can act; the coordinator cannot
+    assert client.post(f"/api/supervisor/placement-changes/{oid}/verify", json={}, headers=c).status_code == 403
+    assert any(i["offer"]["id"] == oid for i in client.get("/api/supervisor/placement-changes", headers=sup).json()["items"])
+    assert client.post(f"/api/supervisor/placement-changes/{oid}/verify", json={}, headers=sup).status_code == 200
+    after = client.get("/api/student/placement", headers=s).json()
+    assert after["offer"]["id"] == oid and after["state"] == "placed"
+    # old offer/organisation is deleted from the student's offers list
+    offer_ids = [o["id"] for o in client.get("/api/student/offers", headers=s).json()["items"]]
+    assert oid in offer_ids and before["offer"]["id"] not in offer_ids
+    assert client.post(f"/api/supervisor/placement-changes/{oid}/verify", json={}, headers=sup).status_code == 409
+
+
+def test_change_password_requires_current_and_validates():
+    from tests.test_auth import auth_header as _ah, client as _c
+    s = _ah("supervisor")
+    assert _c.post("/api/auth/change-password", json={"current_password": "x", "new_password": "abc12345"}).status_code == 401
+    assert _c.post("/api/auth/change-password", json={"current_password": "wrong-pass", "new_password": "abc12345"}, headers=s).status_code == 400
+    assert _c.post("/api/auth/change-password", json={"current_password": "wrong-pass", "new_password": "short"}, headers=s).status_code == 422

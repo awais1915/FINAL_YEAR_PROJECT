@@ -1,0 +1,11 @@
+backend/.env
+**/.venv
+**/venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+backend/storage
+backend/tests
+document
+Claude outputs
+InternSync-Figma-Import

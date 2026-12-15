@@ -1,6 +1,7 @@
 from pathlib import Path
 from urllib.parse import quote_plus
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
@@ -14,7 +15,8 @@ class Settings(BaseSettings):
     )
 
     # Database: either a full DATABASE_URL (hosted Postgres) or the discrete parts (local).
-    database_url_override: str = ""  # env: DATABASE_URL_OVERRIDE
+    # env: DATABASE_URL_OVERRIDE, or DATABASE_URL as set by the Vercel/Neon integration
+    database_url_override: str = Field("", validation_alias=AliasChoices("DATABASE_URL_OVERRIDE", "DATABASE_URL"))
     postgres_host: str = "localhost"
     postgres_port: int = 5432
     postgres_user: str = "postgres"

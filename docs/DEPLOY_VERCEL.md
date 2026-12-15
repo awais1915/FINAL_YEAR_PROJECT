@@ -21,14 +21,13 @@ The database is a hosted PostgreSQL (Neon, added from the Vercel Marketplace).
 ## 2. Add the database
 
 1. In the project, open Storage → Create → **Neon (Postgres)** (free plan) and connect it to the project.
-2. Neon adds `DATABASE_URL` to the project.
-3. Copy its value into a new variable named **`DATABASE_URL_OVERRIDE`** (that is the name the backend reads).
+2. Neon adds `DATABASE_URL` to the project. The backend reads it automatically (`DATABASE_URL_OVERRIDE`, if set, takes priority).
 
 ## 3. Environment variables (Project → Settings → Environment Variables)
 
 | Name | Value |
 |---|---|
-| `DATABASE_URL_OVERRIDE` | Neon connection string (pooled), from step 2 |
+| `DATABASE_URL` | added automatically by Neon in step 2 |
 | `ENV` | `staging` |
 | `AUTH_MODE` | `demo` |
 | `DEMO_AUTH_STAGING_ENABLED` | `true` |
